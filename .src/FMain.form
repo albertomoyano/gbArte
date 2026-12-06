@@ -1,0 +1,131 @@
+# Gambas Form File 3.0
+
+{ Form Form
+  MoveScaled(0,0,133.3333,88.8889)
+  Text = ("gbArte")
+  Maximized = True
+  Arrangement = Arrange.Vertical
+  Spacing = True
+  Margin = True
+  { menuArchivo Menu
+    Text = ("Archivo")
+    { menuAbrir Menu
+      Text = ("Abrir archivo")
+      Picture = Picture["iconos/abrir.png"]
+      Shortcut = "Ctrl+O"
+    }
+    { menuGuardar Menu
+      Text = ("Guardar")
+      Picture = Picture["iconos/guardar.png"]
+      Shortcut = "Ctrl+S"
+    }
+    { menuGuardarComo Menu
+      Text = ("Guardar como") & "..."
+      Picture = Picture["iconos/guardarComo.png"]
+      Shortcut = "Ctrl+Shift+S"
+    }
+    { menuDeshacer Menu
+      Text = ("Deshacer")
+      Picture = Picture["iconos/deshacer.png"]
+      Shortcut = "Ctrl+Z"
+    }
+    { menuSalir Menu
+      Text = ("Cerrar la aplicación")
+      Picture = Picture["iconos/salir.png"]
+      Shortcut = "Ctrl+Q"
+    }
+  }
+  { menuAcercaDe Menu
+    Text = ("Acerca de") & "..."
+    { menuAcercaDeGbArte Menu
+      Text = ("gbArte")
+    }
+  }
+  { hbxBarra HBox
+    MoveScaled(0,0,131.1111,4)
+    { btnRotarIzquierda Button
+      MoveScaled(0,0,4.4444,4)
+      ToolTip = ("Girar 90° a la izquierda")
+      Text = ("⟲")
+    }
+    { btnRotarDerecha Button
+      MoveScaled(4.4444,0,4.4444,4)
+      ToolTip = ("Girar 90° a la derecha")
+      Text = ("⟳")
+    }
+    { btnRecortar Button
+      MoveScaled(8.8889,0,8.8889,4)
+      ToolTip = ("Recortar")
+      Text = ("Recortar")
+    }
+    { btnTamanio Button
+      MoveScaled(17.7778,0,8.8889,4)
+      ToolTip = ("Cambiar el tamaño")
+      Text = ("Tamaño")
+    }
+    { btnBalance Button
+      MoveScaled(26.6667,0,8.8889,4)
+      ToolTip = ("Brillo, contraste y gamma")
+      Text = ("Balance")
+    }
+    { btnNormalizar Button
+      MoveScaled(35.5556,0,10,4)
+      ToolTip = ("Estirar el rango tonal")
+      Text = ("Normalizar")
+    }
+    { btnEnfocar Button
+      MoveScaled(45.5556,0,8.8889,4)
+      ToolTip = ("Enfocar")
+      Text = ("Enfocar")
+    }
+    { btnMotas Button
+      MoveScaled(54.4444,0,8.8889,4)
+      ToolTip = ("Quitar motas y ruido")
+      Text = ("Motas")
+    }
+    { Spring1 Spring
+      MoveScaled(66,0,5,4)
+    }
+    { cmbDestino ComboBox
+      MoveScaled(90,0,40,4)
+      ToolTip = ("Para qué es la salida: papel, gris de una tinta o pantalla")
+      ReadOnly = True
+    }
+  }
+  { spTrabajo Splitter
+    MoveScaled(1,5,131,55)
+    Expand = True
+    { dwVisor DrawingArea
+      MoveScaled(1,1,42,28)
+      Background = Color.Gray
+    }
+    { !gvInfo GridView
+      MoveScaled(72,1,39,16)
+      #Public = True
+    }
+  }
+  { !TerminalViewConsola TerminalView
+    MoveScaled(1,61,131,16)
+    #Public = True
+    #Translate = False
+    NoTabFocus = True
+    Limit = 10000
+    ShowScrollBar = True
+  }
+  { hbxEstado HBox
+    MoveScaled(1,80,98,4)
+    { !lblMensajes Label
+      MoveScaled(0,0,25,4)
+      #Public = True
+      Background = Color.Background
+      Foreground = &H0000FF
+      Expand = True
+      Border = Border.Plain
+    }
+    { btnConsola ToggleButton
+      MoveScaled(75,0,12.2222,4)
+      ToolTip = ("Mostrar u ocultar la consola")
+      Text = ("Consola")
+    }
+  }
+}

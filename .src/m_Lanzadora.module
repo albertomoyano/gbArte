@@ -1,0 +1,340 @@
+' Gambas module file
+
+' ==========================================================
+' MÓDULO    : m_Lanzadora
+' PROPÓSITO : EL ÚNICO CAMINO POR EL QUE gbArte LANZA UN SCRIPT DE engine/.
+'             ES LA DE gbpublisher (SC-53), CON SUS MISMOS NOMBRES
+'             (EjecutarScript, InformarResultado, HayScriptEnCurso) Y SU MISMO
+'             MECANISMO: Gambas TIPEA UNA SOLA LÍNEA EN LA CONSOLA, EL SCRIPT Y
+'             LA ESCRITURA DE SU CÓDIGO DE SALIDA EN UN ARCHIVO DE ESTADO, PRIMERO
+'             A UN TEMPORAL Y DESPUÉS CON mv (ATÓMICO); Gambas ESPERA ESE ARCHIVO.
+'             TerminalView.Exec() NO SIRVE: EL CONTROL YA TIENE UN bash
+'             INTERACTIVO (GV-42).
+'             LO QUE CAMBIA RESPECTO DE gbpublisher:
+'             - CADA LÍNEA LLEVA DELANTE GBARTE_PERFILES CON
+'               m_InicioCierre.RutaPerfiles(): DESDE EL IDE LOS PERFILES ESTÁN
+'               EN ~/.gbarte/perfiles (AR-01). destinos.conf LO ENCUENTRA
+'               comun.sh SOLO, AL LADO DE engine/.
+'             - LOS ARCHIVOS DE ESTADO VAN A ~/.gbarte/estado/, NO A trabajo/,
+'               QUE SE VACÍA AL ABRIR OTRO DOCUMENTO.
+'             - EjecutarSilencioso: medir.sh CORRE SIN CONSOLA (EL CUENTAGOTAS
+'               ESPERA UN NÚMERO, NO UN INFORME) Y DEVUELVE SU stdout.
+'             - SIN m_Siglas NI SONIDOS.
+' DEPENDENCIAS: m_InicioCierre (RutaRecursos, RutaPerfiles, RutaEstado);
+'             FMain, CON ESTE CONTRATO:
+'               TerminalViewConsola  TerminalView DONDE SE TIPEA
+'               lblMensajes          Label CON QUÉ SE ESTÁ HACIENDO Y EL TIEMPO
+'               MostrarConsola()     MUESTRA EL PANEL DE LA CONSOLA
+'               BloquearAcciones(b)  APAGA O PRENDE LO QUE PUEDE LANZAR OTRO
+'                                    SCRIPT. NUNCA UN ANCESTRO DE LA CONSOLA:
+'                                    LA APAGARÍA TAMBIÉN (GV-42)
+' ==========================================================
+
+' DONDE VIVEN LOS SCRIPTS, DENTRO DE m_InicioCierre.RutaRecursos() (SC-11)
+Private Const CARPETA_ENGINE As String = "engine"
+
+' CÓDIGOS DE SALIDA DE LOS SCRIPTS DE gbArte: 0 BIEN, 1 MAL (CON EL MOTIVO EN
+' LA CONSOLA). NO HAY CÓDIGO DE AVISOS: UN AVISO NO CAMBIA EL RESULTADO
+Public Const SALIDA_OK As Integer = 0
+Public Const SALIDA_FALLO As Integer = 1
+
+' RESULTADOS PROPIOS DE LA LANZADORA. NEGATIVOS PARA QUE NO SE CONFUNDAN CON
+' NINGÚN CÓDIGO DE SALIDA DE UN PROCESO
+Public Const RESULTADO_EN_CURSO As Integer = -1
+Public Const RESULTADO_NO_LANZADO As Integer = -2
+Public Const RESULTADO_ABANDONADO As Integer = -3
+Public Const RESULTADO_ILEGIBLE As Integer = -4
+
+' HAY UN SCRIPT CORRIENDO. LO CONSULTAN LOS GUARDS QUE NO PASAN POR LOS
+' CONTROLES QUE SE BLOQUEAN (CERRAR LA APLICACIÓN)
+Private $bScriptEnCurso As Boolean = False
+
+' CONTADOR DE LANZAMIENTOS DE LA SESIÓN, PARA EL NOMBRE ÚNICO DEL ESTADO
+Private $iLanzamiento As Integer = 0
+
+' ============================================
+' Función   : HayScriptEnCurso
+' Propósito : Informa si hay un script corriendo
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True mientras la lanzadora espera un script
+' ============================================
+Public Function HayScriptEnCurso() As Boolean
+
+  Return $bScriptEnCurso
+
+End
+
+' ============================================
+' Función   : RutaScript
+' Propósito : La ruta de un script de engine/, verificada
+' Parámetros: sScript As String — el nombre del script
+' Retorna   : String — la ruta; "" si no existe (ya informado)
+' ============================================
+Private Function RutaScript(sScript As String) As String
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sRuta As String
+
+  ' --- 2. EL SCRIPT TIENE QUE ESTAR ---
+  sRuta = m_InicioCierre.RutaRecursos() &/ CARPETA_ENGINE &/ sScript
+  If Not Exist(sRuta) Then
+    Message.Error("No se encontró el script:" & gb.NewLine & sRuta &
+      gb.NewLine & gb.NewLine & "Verificá la instalación de gbArte.")
+    Return ""
+  Endif
+
+  Return sRuta
+
+End
+
+' ============================================
+' Función   : EjecutarScript
+' Propósito : Lanza un script de engine/ en la consola, espera a que termine
+'             y devuelve su código de salida. Bloqueo, espera y desbloqueo
+'             ocurren acá y en ningún otro lado (SC-53)
+' Parámetros: sScript As String — nombre del script dentro de engine/
+'             aArgumentos As String[] — argumentos, en orden
+'             fPlazo As Float — segundos antes de preguntar si seguir esperando
+'             sQue As String — qué se está haciendo, para lblMensajes
+'               («Guardando para obra ahuesado»). Opcional: si falta, se
+'               muestra el nombre del script
+' Retorna   : Integer — el código de salida del script (0, 1) o uno de los
+'             RESULTADO_*, todos negativos
+' ============================================
+Public Function EjecutarScript(sScript As String, aArgumentos As String[], fPlazo As Float, Optional sQue As String = "") As Integer
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sRutaScript As String
+  Dim sNombreEstado As String
+  Dim sEstado As String
+  Dim sEstadoTmp As String
+  Dim sLinea As String
+  Dim sArgumento As String
+  Dim sContenido As String
+  Dim fVence As Float
+  Dim fInicio As Float
+  Dim sEtiqueta As String
+  Dim iSegundos As Integer
+  Dim iSegundosMostrados As Integer
+  Dim iRespuesta As Integer
+  Dim iResultado As Integer
+
+  ' --- 2. REENTRADA ---
+  ' LOS CONTROLES YA ESTÁN BLOQUEADOS, PERO LA FUNCIÓN ES PÚBLICA Y NO DEBE
+  ' DEPENDER DE ESO
+  If $bScriptEnCurso Then Return RESULTADO_EN_CURSO
+
+  ' --- 3. VALIDACIÓN ---
+  sRutaScript = RutaScript(sScript)
+  If sRutaScript = "" Then Return RESULTADO_NO_LANZADO
+  If Not m_InicioCierre.PrepararCarpetas() Then Return RESULTADO_NO_LANZADO
+
+  ' --- 4. ARCHIVO DE ESTADO CON NOMBRE ÚNICO ---
+  ' ÚNICO POR LANZAMIENTO: SI UNA LÍNEA ANTERIOR SIGUE ENCOLADA EN LA CONSOLA,
+  ' SU ESTADO NO PUEDE CONFUNDIRSE CON EL DE ESTA
+  Inc $iLanzamiento
+  sNombreEstado = ".estado-" & Format(Now, "yyyymmdd-hhnnss") & "-" & CStr($iLanzamiento)
+  sEstado = m_InicioCierre.RutaEstado() &/ sNombreEstado
+  sEstadoTmp = sEstado & ".tmp"
+
+  ' --- 5. LÍNEA DE COMANDO ---
+  ' Shell$() Y NO Quote(): Quote() DEVUELVE COMILLAS DOBLES, DENTRO DE LAS
+  ' CUALES sh SIGUE EXPANDIENDO $(...) Y BACKTICKS (GV-06). LA VARIABLE
+  ' DELANTE DEL COMANDO VALE SOLO PARA ESE SCRIPT (AR-01).
+  ' «;» Y NO «&&» DESPUÉS DEL SCRIPT: EL ESTADO SE ESCRIBE AUNQUE EL SCRIPT
+  ' FALLE. $? ES LITERAL EN UN STRING DE GAMBAS: LO EXPANDE EL bash DE LA CONSOLA
+  sLinea = "GBARTE_PERFILES=" & Shell$(m_InicioCierre.RutaPerfiles()) & " bash " & Shell$(sRutaScript)
+  For Each sArgumento In aArgumentos
+    sLinea &= " " & Shell$(sArgumento)
+  Next
+  sLinea &= " ; echo $? > " & Shell$(sEstadoTmp) &
+    " && mv -f " & Shell$(sEstadoTmp) & " " & Shell$(sEstado)
+
+  ' --- 6. BLOQUEO Y LANZAMIENTO ---
+  ' A PARTIR DE ACÁ HAY UN SOLO CAMINO DE SALIDA, AL FINAL: EL DESBLOQUEO NO
+  ' PUEDE QUEDAR ATRÁS DE UN Return. Finally NO SIRVE PARA ESTO (RC-GM-20)
+  $bScriptEnCurso = True
+  FMain.BloquearAcciones(True)
+
+  ' PUNTERO OCUPADO. Inc Y NO = 1: SI ALGO MÁS YA LO TENÍA EN USO, AL TERMINAR
+  ' VUELVE A ESE VALOR (COMO EN gbpublisher)
+  Inc Application.Busy
+
+  sEtiqueta = sQue
+  If sEtiqueta = "" Then sEtiqueta = sScript
+  fInicio = Timer
+  iSegundosMostrados = -1
+  FMain.lblMensajes.Text = sEtiqueta & "…"
+
+  FMain.MostrarConsola()
+  FMain.TerminalViewConsola.Input(sLinea & gb.NewLine)
+
+  ' --- 7. ESPERA ---
+  ' LA SENTENCIA Wait DEJA CORRER EL BUCLE DE EVENTOS: LA CONSOLA SE PINTA Y
+  ' LA INTERFAZ RESPONDE (GV-17). LO QUE PODRÍA LANZAR OTRO SCRIPT ESTÁ BLOQUEADO
+  iResultado = RESULTADO_ABANDONADO
+  fVence = Timer + fPlazo
+
+  Do
+    If Exist(sEstado) Then Break
+
+    ' EL TIEMPO TRANSCURRIDO, UNA VEZ POR SEGUNDO Y NO EN CADA VUELTA
+    iSegundos = Int(Timer - fInicio)
+    If iSegundos <> iSegundosMostrados Then
+      iSegundosMostrados = iSegundos
+      FMain.lblMensajes.Text = sEtiqueta & "…  " & MinutosSegundos(iSegundos)
+    Endif
+
+    If Timer > fVence Then
+      ' AL VENCER NO SE ESCRIBE NADA EN LA CONSOLA: SE PREGUNTA
+      iRespuesta = Message.Question(
+        "El trabajo todavía no terminó." & gb.NewLine & gb.NewLine &
+        "Puede estar trabajando todavía: su avance se ve en la consola." & gb.NewLine &
+        "Si dejás de esperar, sigue corriendo igual, pero gbArte" & gb.NewLine &
+        "no va a poder informarte cómo terminó.",
+        "Seguir esperando", "Dejar de esperar")
+      If iRespuesta <> 1 Then Break
+      fVence = Timer + fPlazo
+    Endif
+
+    Wait 0.1
+  Loop
+
+  ' --- 8. LECTURA DEL CÓDIGO ---
+  If Exist(sEstado) Then
+    Try sContenido = File.Load(sEstado)
+    If Error Then
+      iResultado = RESULTADO_ILEGIBLE
+    Else
+      Try iResultado = CInt(Trim(sContenido))
+      If Error Then iResultado = RESULTADO_ILEGIBLE
+    Endif
+    ' EL ESTADO YA SE LEYÓ: NO TIENE OTRO USO
+    Try Kill sEstado
+  Endif
+
+  ' --- 9. DESBLOQUEO ---
+  ' EN EL MISMO ÚNICO CAMINO QUE EL BLOQUEO, TAMBIÉN AL DEJAR DE ESPERAR
+  FMain.lblMensajes.Text = ""
+  Dec Application.Busy
+  FMain.BloquearAcciones(False)
+  $bScriptEnCurso = False
+
+  Return iResultado
+
+End
+
+' ============================================
+' Función   : EjecutarSilencioso
+' Propósito : Corre un script de engine/ sin consola y devuelve lo que
+'             escribió en stdout. Para medir.sh: el cuentagotas espera un
+'             número, no un informe (AR-01). Exec con argumentos y no Shell:
+'             nada pasa por sh -c (GV-06). Exec ... To es síncrono y lee
+'             stdout (GV-20); el script es corto, así que el bloqueo de la
+'             interfaz mientras corre es aceptable y el puntero lo muestra.
+'             stderr no se lee: si el script falla, stdout no trae la línea
+'             esperada y el llamador lo informa
+' Parámetros: sScript As String — nombre del script dentro de engine/
+'             aArgumentos As String[] — argumentos, en orden
+' Retorna   : String — stdout del script; "" si no se pudo lanzar o hay otro
+'             script en curso
+' ============================================
+Public Function EjecutarSilencioso(sScript As String, aArgumentos As String[]) As String
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sRutaScript As String
+  Dim aComando As New String[]
+  Dim sArgumento As String
+  Dim sSalida As String
+
+  ' --- 2. REENTRADA: NO SE MIDE MIENTRAS OTRO SCRIPT CORRE ---
+  If $bScriptEnCurso Then Return ""
+
+  ' --- 3. VALIDACIÓN ---
+  sRutaScript = RutaScript(sScript)
+  If sRutaScript = "" Then Return ""
+
+  ' --- 4. EL COMANDO, ARMADO CON Add (GV-06): env PONE LA VARIABLE ---
+  aComando.Add("env")
+  aComando.Add("GBARTE_PERFILES=" & m_InicioCierre.RutaPerfiles())
+  aComando.Add("bash")
+  aComando.Add(sRutaScript)
+  For Each sArgumento In aArgumentos
+    aComando.Add(sArgumento)
+  Next
+
+  ' --- 5. CORRER Y LEER stdout ---
+  $bScriptEnCurso = True
+  Inc Application.Busy
+  Try Exec aComando To sSalida
+  If Error Then sSalida = ""
+  Dec Application.Busy
+  $bScriptEnCurso = False
+
+  Return sSalida
+
+End
+
+' ============================================
+' Función   : MinutosSegundos
+' Propósito : Un tiempo en segundos como mm:ss (h:mm:ss pasada la hora)
+' Parámetros: iSegundos As Integer — segundos transcurridos
+' Retorna   : String — el tiempo formateado
+' ============================================
+Private Function MinutosSegundos(iSegundos As Integer) As String
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iHoras As Integer
+  Dim iMinutos As Integer
+  Dim sTexto As String
+
+  ' --- 2. Right("0" & …) Y NO UNA MÁSCARA DE Format (COMO EN gbpublisher) ---
+  iHoras = iSegundos \ 3600
+  iMinutos = (iSegundos Mod 3600) \ 60
+  sTexto = Right("0" & CStr(iMinutos), 2) & ":" & Right("0" & CStr(iSegundos Mod 60), 2)
+  If iHoras > 0 Then sTexto = CStr(iHoras) & ":" & sTexto
+
+  Return sTexto
+
+End
+
+' ============================================
+' Función   : InformarResultado
+' Propósito : Traduce el resultado de EjecutarScript a un mensaje. El detalle
+'             está en la consola; el mensaje dice qué pasó y dónde mirar. El
+'             éxito no se anuncia con un diálogo: lo muestra la barra de título
+'             y la consola
+' Parámetros: iResultado As Integer — lo que devolvió EjecutarScript
+'             sQue As String — qué se intentó, para el texto («La salida»)
+' Retorna   : Boolean — True si el script terminó bien
+' ============================================
+Public Function InformarResultado(iResultado As Integer, sQue As String) As Boolean
+
+  Select Case iResultado
+
+    Case SALIDA_OK
+      Return True
+
+    Case RESULTADO_EN_CURSO
+      Message.Warning("Ya hay un trabajo en curso. Esperá a que termine.")
+
+    Case RESULTADO_NO_LANZADO
+      ' LA LANZADORA YA MOSTRÓ POR QUÉ
+
+    Case RESULTADO_ABANDONADO
+      Message.Warning("Se dejó de esperar." & gb.NewLine & gb.NewLine &
+        "Puede seguir corriendo en la consola. Cómo termine se ve ahí.")
+
+    Case RESULTADO_ILEGIBLE
+      Message.Error("El trabajo terminó, pero no se pudo leer su resultado." & gb.NewLine &
+        "Revisá la consola.")
+
+    Case Else
+      Message.Error(sQue & " no se pudo hacer." & gb.NewLine & gb.NewLine &
+        "El motivo está al final de la consola, marcado con [FALLA].")
+
+  End Select
+
+  Return False
+
+End

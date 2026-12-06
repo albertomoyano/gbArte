@@ -1,0 +1,121 @@
+' Gambas module file
+
+' ==========================================================
+' MÓDULO    : m_PanelInfo
+' PROPÓSITO : EL PANEL DE INFORMACIÓN A LA DERECHA (AR-01): GENERAL, MUESTRA
+'             PARES PROPIEDAD/VALOR DE LO QUE ESTÉ ACTIVO. SIN HERRAMIENTA
+'             ACTIVA, LOS DATOS DEL DOCUMENTO; EL CUENTAGOTAS AGREGA LOS SUYOS
+'             ARRIBA (m_Gotero, LOTE SIGUIENTE).
+'             SON POCAS FILAS: LAS CELDAS SE ASIGNAN DIRECTAMENTE, SIN EL EVENTO
+'             Data (QUE EN UN GridView SE DISPARA EN CADA REPINTADO, GV-15).
+'             Insert EMPALMA UN ARREGLO AL FINAL (GV-13): ASÍ SE ARMAN LOS PARES.
+' DEPENDENCIAS: m_Documento, m_Destinos; FMain.gvInfo (GridView)
+' ==========================================================
+
+' LOS PARES QUE PONE UNA HERRAMIENTA (EL CUENTAGOTAS), ARRIBA DE LOS DEL DOCUMENTO
+Private $aHerramienta As New String[]
+
+' ============================================
+' Función   : Configurar
+' Propósito : Dos columnas, sin encabezado de filas, solo lectura. Lo llama
+'             FMain al abrir
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Configurar()
+
+  FMain.gvInfo.Columns.Count = 2
+  FMain.gvInfo.Header = GridView.Horizontal
+  FMain.gvInfo.Columns[0].Text = "Propiedad"
+  FMain.gvInfo.Columns[1].Text = "Valor"
+  FMain.gvInfo.Columns[0].Width = 110
+  FMain.gvInfo.Columns[1].Expand = True
+
+End
+
+' ============================================
+' Función   : FijarHerramienta
+' Propósito : Los pares de la herramienta activa, en orden propiedad, valor,
+'             propiedad, valor... Un arreglo vacío los quita
+' Parámetros: aPares As String[] — los pares
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub FijarHerramienta(aPares As String[])
+
+  $aHerramienta = aPares.Copy()
+  Mostrar()
+
+End
+
+' ============================================
+' Función   : ParesDocumento
+' Propósito : Lo que se sabe del documento: el original tal como lo midió
+'             abrir.sh, el destino, la salida y la cantidad de operaciones
+' Parámetros: (ninguno)
+' Retorna   : String[] — propiedad, valor, propiedad, valor...
+' ============================================
+Private Function ParesDocumento() As String[]
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim aPares As New String[]
+  Dim sPerfil As String
+  Dim iPpp As Integer
+
+  ' --- 2. SIN DOCUMENTO, SOLO EL DESTINO ---
+  If Not m_Documento.HayDocumento() Then
+    aPares.Insert(["Destino", m_Destinos.Nombre(m_Documento.Destino())])
+    Return aPares
+  Endif
+
+  ' --- 3. EL ORIGINAL ---
+  aPares.Insert(["Original", File.Name(m_Documento.Original())])
+  aPares.Insert(["Medidas", m_Documento.DatoOriginal("ancho") & " × " & m_Documento.DatoOriginal("alto") & " px"])
+  aPares.Insert(["Color", m_Documento.DatoOriginal("espacio") & ", " & m_Documento.DatoOriginal("profundidad") & " bits"])
+  sPerfil = m_Documento.DatoOriginal("perfil")
+  If sPerfil = "" Then sPerfil = "(sin perfil)"
+  aPares.Insert(["Perfil", sPerfil])
+  aPares.Insert(["Transparencia", IIf(m_Documento.DatoOriginal("alfa") = "si", "sí", "no")])
+
+  ' --- 4. LO QUE SE VA A ENTREGAR ---
+  aPares.Insert(["Trabajo", CStr(m_Documento.Imagen().W) & " × " & CStr(m_Documento.Imagen().H) & " px"])
+  iPpp = m_Documento.Ppp()
+  If iPpp > 0 Then
+    aPares.Insert(["Resolución", CStr(iPpp) & " ppp"])
+    aPares.Insert(["Tamaño impreso", Format(m_Documento.Imagen().W / iPpp * 2.54, "0.0") & " × " &
+      Format(m_Documento.Imagen().H / iPpp * 2.54, "0.0") & " cm"])
+  Else
+    aPares.Insert(["Resolución", "(sin declarar)"])
+  Endif
+  aPares.Insert(["Destino", m_Destinos.Nombre(m_Documento.Destino())])
+  aPares.Insert(["Salida", IIf(m_Documento.Salida() = "", "(sin guardar)", File.Name(m_Documento.Salida()))])
+  aPares.Insert(["Sale de", IIf(m_Documento.TieneTono(), "la copia de trabajo", "el original")])
+
+  Return aPares
+
+End
+
+' ============================================
+' Función   : Mostrar
+' Propósito : Vuelve a llenar la grilla: la herramienta arriba, el documento
+'             abajo
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Mostrar()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim aPares As New String[]
+  Dim iFila As Integer
+
+  ' --- 2. LOS PARES, EN ORDEN ---
+  aPares.Insert($aHerramienta)
+  aPares.Insert(ParesDocumento())
+
+  ' --- 3. UNA FILA POR PAR ---
+  FMain.gvInfo.Rows.Count = aPares.Count \ 2
+  For iFila = 0 To FMain.gvInfo.Rows.Count - 1
+    FMain.gvInfo[iFila, 0].Text = aPares[iFila * 2]
+    FMain.gvInfo[iFila, 1].Text = aPares[iFila * 2 + 1]
+  Next
+
+End

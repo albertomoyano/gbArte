@@ -1,0 +1,262 @@
+' Gambas class file
+
+' ==========================================================
+' FORMULARIO: FAjustesRecortar
+' PROPÓSITO : ELEGIR CON EL MOUSE LA REGIÓN A RECORTAR. EL DE gbpublisher,
+'             CONTRA m_Documento Y m_Operaciones, SIN EL SEMÁFORO DE LAS FIGURAS
+'             DE LIBRO: EL RÓTULO MUESTRA LAS MEDIDAS EN px Y EN cm A LOS ppp DEL
+'             DOCUMENTO. UN DrawingArea Y NO UN ScrollArea: LA IMAGEN SE DIBUJA
+'             AJUSTADA, SIN DESPLAZAMIENTO.
+' ==========================================================
+
+Private $iAnchoImagen As Integer        ' MEDIDAS DE LA COPIA DE TRABAJO
+Private $iAltoImagen As Integer
+Private $fEscala As Float               ' VISTA / IMAGEN (<= 1, NUNCA AMPLÍA)
+Private $iVistaX As Integer             ' DESPLAZAMIENTO DEL DIBUJO (CENTRADO)
+Private $iVistaY As Integer
+Private $iVistaW As Integer             ' TAMAÑO DEL DIBUJO
+Private $iVistaH As Integer
+Private $bArrastrando As Boolean
+Private $bHaySeleccion As Boolean
+Private $iX1 As Integer                 ' EL MARCO, EN COORDENADAS DE LA VISTA
+Private $iY1 As Integer
+Private $iX2 As Integer
+Private $iY2 As Integer
+
+' ============================================
+' Función   : Form_Show
+' Propósito : Sin los botones del marco (SC-20). La salida es Cancelar o
+'             la tecla Escape
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Show()
+
+  m_Ventana.FijarBotones(Me)
+
+End
+
+' ============================================
+' Función   : Form_Open
+' Propósito : Toma las medidas de la imagen; sin selección
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Open()
+
+  ' --- 0. ESCAPE = CANCELAR: LA SALIDA PROPIA QUE PIDE SC-20 ---
+  btnCerrar.Cancel = True
+
+  ' --- 1. GUARD: FMain YA LO CONTROLÓ, PERO EL FORMULARIO NO DEPENDE DE ESO ---
+  If Not m_Documento.HayDocumento() Then
+    Me.Close()
+    Return
+  Endif
+
+  ' --- 2. ESTADO INICIAL ---
+  $iAnchoImagen = m_Documento.Imagen().W
+  $iAltoImagen = m_Documento.Imagen().H
+  $bHaySeleccion = False
+  $bArrastrando = False
+  ActualizarInforme()
+
+End
+
+' ============================================
+' Función   : CalcularGeometriaVista
+' Propósito : Escala y posición de la imagen ajustada y centrada, sin ampliar
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub CalcularGeometriaVista()
+
+  $fEscala = Min(dwRecortar.W / $iAnchoImagen, dwRecortar.H / $iAltoImagen)
+  If $fEscala > 1 Then $fEscala = 1
+  $iVistaW = Round($iAnchoImagen * $fEscala)
+  $iVistaH = Round($iAltoImagen * $fEscala)
+  $iVistaX = (dwRecortar.W - $iVistaW) \ 2
+  $iVistaY = (dwRecortar.H - $iVistaH) \ 2
+
+End
+
+' ============================================
+' Función   : dwRecortar_Draw
+' Propósito : Dibuja la imagen y, si lo hay, el marco
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub dwRecortar_Draw()
+
+  ' --- 1. SIN IMAGEN, NADA ---
+  If Not m_Documento.HayDocumento() Then Return
+
+  ' --- 2. GEOMETRÍA (EL DIÁLOGO PUDO CAMBIAR DE TAMAÑO) Y DIBUJO ---
+  CalcularGeometriaVista()
+  Try Paint.DrawImage(m_Documento.Imagen(), $iVistaX, $iVistaY, $iVistaW, $iVistaH)
+
+  ' --- 3. EL MARCO, EN BLANCO ---
+  If $bHaySeleccion Or $bArrastrando Then
+    Paint.Rectangle(Min($iX1, $iX2), Min($iY1, $iY2), Abs($iX2 - $iX1), Abs($iY2 - $iY1))
+    Paint.Background = Color.White
+    Paint.LineWidth = 1
+    Paint.Stroke
+  Endif
+
+End
+
+' ============================================
+' Función   : dwRecortar_MouseDown
+' Propósito : Empieza el marco en el punto pulsado
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub dwRecortar_MouseDown()
+
+  $iX1 = Mouse.X
+  $iY1 = Mouse.Y
+  $iX2 = Mouse.X
+  $iY2 = Mouse.Y
+  $bArrastrando = True
+  $bHaySeleccion = False
+  dwRecortar.Refresh()
+
+End
+
+' ============================================
+' Función   : dwRecortar_MouseMove
+' Propósito : Extiende el marco mientras se arrastra
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub dwRecortar_MouseMove()
+
+  If Not $bArrastrando Then Return
+  $iX2 = Mouse.X
+  $iY2 = Mouse.Y
+  dwRecortar.Refresh()
+  ActualizarInforme()
+
+End
+
+' ============================================
+' Función   : dwRecortar_MouseUp
+' Propósito : Cierra el arrastre; un clic sin arrastre no es una selección
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub dwRecortar_MouseUp()
+
+  $bArrastrando = False
+  $bHaySeleccion = (Abs($iX2 - $iX1) >= 3 And Abs($iY2 - $iY1) >= 3)
+  dwRecortar.Refresh()
+  ActualizarInforme()
+
+End
+
+' ============================================
+' Función   : RecorteEnImagen
+' Propósito : El marco en píxeles de la imagen, acotado a ella
+' Parámetros: (ninguno)
+' Retorna   : Integer[] — [x, y, ancho, alto]
+' ============================================
+Private Function RecorteEnImagen() As Integer[]
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iX1 As Integer
+  Dim iY1 As Integer
+  Dim iX2 As Integer
+  Dim iY2 As Integer
+
+  ' --- 2. EL MARCO NORMALIZADO, SIN EL CENTRADO Y A ESCALA DE LA IMAGEN ---
+  iX1 = Round((Min($iX1, $iX2) - $iVistaX) / $fEscala)
+  iY1 = Round((Min($iY1, $iY2) - $iVistaY) / $fEscala)
+  iX2 = Round((Max($iX1, $iX2) - $iVistaX) / $fEscala)
+  iY2 = Round((Max($iY1, $iY2) - $iVistaY) / $fEscala)
+
+  ' --- 3. DENTRO DE LA IMAGEN (EL MARCO PUEDE SALIRSE) ---
+  If iX1 < 0 Then iX1 = 0
+  If iY1 < 0 Then iY1 = 0
+  If iX2 > $iAnchoImagen Then iX2 = $iAnchoImagen
+  If iY2 > $iAltoImagen Then iY2 = $iAltoImagen
+
+  Return [iX1, iY1, iX2 - iX1, iY2 - iY1]
+
+End
+
+' ============================================
+' Función   : Medidas
+' Propósito : Unas medidas en px y, si hay ppp, en cm
+' Parámetros: iAncho As Integer — ancho en px
+'             iAlto As Integer — alto en px
+' Retorna   : String — «1200 × 800 px (10,2 × 6,8 cm)»
+' ============================================
+Private Function Medidas(iAncho As Integer, iAlto As Integer) As String
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iPpp As Integer
+  Dim sTexto As String
+
+  ' --- 2. px Y, CON RESOLUCIÓN DECLARADA, cm ---
+  sTexto = CStr(iAncho) & " × " & CStr(iAlto) & " px"
+  iPpp = m_Documento.Ppp()
+  If iPpp > 0 Then sTexto &= " (" & Format(iAncho / iPpp * 2.54, "0.0") & " × " & Format(iAlto / iPpp * 2.54, "0.0") & " cm)"
+
+  Return sTexto
+
+End
+
+' ============================================
+' Función   : ActualizarInforme
+' Propósito : La imagen completa y, si hay marco, lo que quedaría
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub ActualizarInforme()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim aRecorte As Integer[]
+
+  ' --- 2. SIN MARCO ---
+  If Not $bHaySeleccion And Not $bArrastrando Then
+    lblRecortar.Text = Medidas($iAnchoImagen, $iAltoImagen) & "  —  arrastrá para marcar el recorte"
+    Return
+  Endif
+
+  ' --- 3. CON MARCO ---
+  aRecorte = RecorteEnImagen()
+  lblRecortar.Text = Medidas($iAnchoImagen, $iAltoImagen) & "  →  " & Medidas(aRecorte[2], aRecorte[3])
+
+End
+
+' ============================================
+' Función   : btnAplicar_Click
+' Propósito : Recorta y cierra; sin marco no hace nada
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnAplicar_Click()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim aRecorte As Integer[]
+
+  ' --- 2. SIN MARCO ---
+  If Not $bHaySeleccion Then Return
+
+  ' --- 3. APLICAR Y CERRAR ---
+  aRecorte = RecorteEnImagen()
+  m_Operaciones.Recortar(aRecorte[0], aRecorte[1], aRecorte[2], aRecorte[3])
+  Me.Close()
+
+End
+
+' ============================================
+' Función   : btnCerrar_Click
+' Propósito : Cierra sin recortar
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnCerrar_Click()
+
+  Me.Close()
+
+End

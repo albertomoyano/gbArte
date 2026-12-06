@@ -1,0 +1,173 @@
+' Gambas class file
+
+' ==========================================================
+' FORMULARIO: FAjustesTamanio
+' PROPÓSITO : CAMBIAR LAS MEDIDAS EN PÍXELES, CON ppp Y TAMAÑO IMPRESO (AR-01).
+'             DOS MANERAS: MANTENER EL TAMAÑO IMPRESO (LOS ppp CAMBIAN EN LA
+'             MISMA PROPORCIÓN: LO QUE HACE LA REDUCCIÓN POR EL TOPE) O MANTENER
+'             LOS ppp (CAMBIA EL TAMAÑO IMPRESO). SIN ppp DECLARADOS NO HAY
+'             TAMAÑO IMPRESO: SOLO CAMBIAN LOS PÍXELES.
+' ==========================================================
+
+Private $iAnchoImagen As Integer
+Private $iAltoImagen As Integer
+Private $iPppActual As Integer
+
+' ============================================
+' Función   : Form_Show
+' Propósito : Sin los botones del marco (SC-20). La salida es Cancelar o
+'             la tecla Escape
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Show()
+
+  m_Ventana.FijarBotones(Me)
+
+End
+
+' ============================================
+' Función   : Form_Open
+' Propósito : Toma las medidas y los ppp actuales; escala en 100 %
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Open()
+
+  ' --- 0. ESCAPE = CANCELAR: LA SALIDA PROPIA QUE PIDE SC-20 ---
+  btnCerrar.Cancel = True
+
+  ' --- 1. GUARD ---
+  If Not m_Documento.HayDocumento() Then
+    Me.Close()
+    Return
+  Endif
+
+  ' --- 2. ESTADO INICIAL ---
+  $iAnchoImagen = m_Documento.Imagen().W
+  $iAltoImagen = m_Documento.Imagen().H
+  $iPppActual = m_Documento.Ppp()
+  SliderTamanio.Value = 100
+  ' SIN ppp DECLARADOS LA OPCIÓN NO TIENE SENTIDO
+  chkMantenerImpreso.Enabled = ($iPppActual > 0)
+  ActualizarInforme()
+
+End
+
+' ============================================
+' Función   : AnchoNuevo
+' Propósito : El ancho a la escala elegida (mínimo 1)
+' Parámetros: (ninguno)
+' Retorna   : Integer — el ancho en px
+' ============================================
+Private Function AnchoNuevo() As Integer
+
+  Return Max(1, CInt(Round($iAnchoImagen * SliderTamanio.Value / 100)))
+
+End
+
+' ============================================
+' Función   : AltoNuevo
+' Propósito : El alto a la escala elegida (mínimo 1), con la misma proporción
+' Parámetros: (ninguno)
+' Retorna   : Integer — el alto en px
+' ============================================
+Private Function AltoNuevo() As Integer
+
+  Return Max(1, CInt(Round($iAltoImagen * SliderTamanio.Value / 100)))
+
+End
+
+' ============================================
+' Función   : PppNuevo
+' Propósito : Los ppp después del cambio: proporcionales si se mantiene el
+'             tamaño impreso, los mismos si no. Sin ppp declarados, 0
+' Parámetros: (ninguno)
+' Retorna   : Integer — los ppp
+' ============================================
+Private Function PppNuevo() As Integer
+
+  If $iPppActual <= 0 Then Return 0
+  If chkMantenerImpreso.Value Then Return Max(1, CInt(Round($iPppActual * SliderTamanio.Value / 100)))
+  Return $iPppActual
+
+End
+
+' ============================================
+' Función   : Describir
+' Propósito : Unas medidas con sus ppp y su tamaño impreso
+' Parámetros: iAncho As Integer — px
+'             iAlto As Integer — px
+'             iPpp As Integer — ppp (0 = sin declarar)
+' Retorna   : String — el texto
+' ============================================
+Private Function Describir(iAncho As Integer, iAlto As Integer, iPpp As Integer) As String
+
+  If iPpp <= 0 Then Return CStr(iAncho) & " × " & CStr(iAlto) & " px (sin resolución declarada)"
+  Return CStr(iAncho) & " × " & CStr(iAlto) & " px a " & CStr(iPpp) & " ppp = " &
+    Format(iAncho / iPpp * 2.54, "0.0") & " × " & Format(iAlto / iPpp * 2.54, "0.0") & " cm"
+
+End
+
+' ============================================
+' Función   : ActualizarInforme
+' Propósito : Lo actual y lo que quedaría
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub ActualizarInforme()
+
+  lblTamanio.Text = CStr(SliderTamanio.Value) & " %" & gb.NewLine &
+    Describir($iAnchoImagen, $iAltoImagen, $iPppActual) & gb.NewLine & "→ " &
+    Describir(AnchoNuevo(), AltoNuevo(), PppNuevo())
+
+End
+
+' ============================================
+' Función   : SliderTamanio_Change
+' Propósito : Recalcula al mover la escala
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub SliderTamanio_Change()
+
+  ActualizarInforme()
+
+End
+
+' ============================================
+' Función   : chkMantenerImpreso_Click
+' Propósito : Recalcula al cambiar la opción
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub chkMantenerImpreso_Click()
+
+  ActualizarInforme()
+
+End
+
+' ============================================
+' Función   : btnAplicar_Click
+' Propósito : Cambia el tamaño y cierra; en 100 % no hay nada que hacer
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnAplicar_Click()
+
+  If SliderTamanio.Value <> 100 Then m_Operaciones.CambiarTamanio(AnchoNuevo(), AltoNuevo(), PppNuevo())
+  Me.Close()
+
+End
+
+' ============================================
+' Función   : btnCerrar_Click
+' Propósito : Cierra sin cambiar
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnCerrar_Click()
+
+  Me.Close()
+
+End

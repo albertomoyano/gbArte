@@ -1,0 +1,358 @@
+' Gambas module file
+
+' ==========================================================
+' MÓDULO    : m_Operaciones
+' PROPÓSITO : LAS OPERACIONES SOBRE LA COPIA DE TRABAJO (AR-01): EL NÚCLEO DE
+'             m_GestionImagenes DE gbpublisher SIN media/, SIN fig- Y SIN EL
+'             COMBO. NINGUNA TOCA LA IMAGEN DEL DOCUMENTO: CADA UNA TRABAJA
+'             SOBRE UNA COPIA Y LA ENTREGA A m_Documento.Registrar CON SU LÍNEA
+'             DE REGISTRO. ASÍ LA PILA DE DESHACER GUARDA IMÁGENES QUE NADIE
+'             MODIFICA DESPUÉS.
+'             MEDIDO (Gambas 3.19, gb.image, CONTENEDOR, 06/12/2026; mt7 LO
+'             CONFIRMA EN 3.22): RotateLeft, RotateRight, Balance Y Normalize
+'             MODIFICAN LA IMAGEN EN SU LUGAR (LOS GIROS DEVUELVEN EL MISMO
+'             OBJETO); Copy Y Stretch DEVUELVEN OTRA. RotateLeft GIRA EN SENTIDO
+'             ANTIHORARIO: ES -rotate -90 DE ImageMagick; RotateRight, -rotate 90.
+'             SE ASIGNA SIEMPRE EL RESULTADO (hNueva = hNueva.RotateLeft()):
+'             VALE IGUAL SI EL GIRO DEVUELVE EL MISMO OBJETO O UNO NUEVO.
+'             DE GEOMETRÍA: rotar, recortar, tamano (SE REPRODUCEN SOBRE EL
+'             ORIGINAL). DE TONO: balance, normalizar, enfocar, motas (LA SALIDA
+'             PASA A SALIR DE LA COPIA DE TRABAJO). SIN «GRISES» (AR-01).
+' DEPENDENCIAS: m_Documento; FMain.RefrescarTodo Y FMain.MostrarImagen
+' ==========================================================
+
+' EL BALANCE SE PREVISUALIZA DESDE UNA COPIA PRÍSTINA (COMO EN gbpublisher):
+' CADA MOVIMIENTO DEL SLIDER RE-APLICA DESDE ELLA Y NO ACUMULA REDONDEOS
+Private $hBaseBalance As Image
+Private $hPreviaBalance As Image
+
+' ============================================
+' Función   : AceptarTono
+' Propósito : El aviso de la primera operación de tono (AR-01): desde ahí la
+'             salida sale de la copia de trabajo, sRGB de 8 bits, y no del
+'             original. Solo se pregunta si eso pierde algo: un original CMYK,
+'             gris, de más de 8 bits o con un perfil que no es sRGB
+' Parámetros: sQue As String — la operación, para el texto («El balance»)
+' Retorna   : Boolean — True si se sigue
+' ============================================
+Private Function AceptarTono(sQue As String) As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim bPierde As Boolean
+  Dim iProfundidad As Integer
+
+  ' --- 2. YA HAY TONO: LA SALIDA YA SALE DE LA COPIA ---
+  If m_Documento.TieneTono() Then Return True
+
+  ' --- 3. ¿LA COPIA DE TRABAJO PIERDE ALGO DEL ORIGINAL? ---
+  Try iProfundidad = CInt(m_Documento.DatoOriginal("profundidad"))
+  If Error Then iProfundidad = 8
+  If m_Documento.DatoOriginal("tipo") <> "rgb" Then bPierde = True
+  If iProfundidad > 8 Then bPierde = True
+  ' UN PERFIL DECLARADO QUE NO ES sRGB (UN PNG sRGB NO TRAE PERFIL: GV-156)
+  If m_Documento.DatoOriginal("perfil") <> "" Then
+    If InStr(LCase(m_Documento.DatoOriginal("perfil")), "srgb") = 0 Then bPierde = True
+  Endif
+  If Not bPierde Then Return True
+
+  ' --- 4. PREGUNTAR ---
+  Return Message.Question(sQue & " cambia los colores de la imagen." & gb.NewLine & gb.NewLine &
+    "Desde ahora, la salida se arma desde la copia de trabajo (RGB de 8 bits)" & gb.NewLine &
+    "y ya no desde el original " & m_Documento.DatoOriginal("espacio") & " de " &
+    m_Documento.DatoOriginal("profundidad") & " bits. Deshacer lo revierte.",
+    "Seguir", "Cancelar") = 1
+
+End
+
+' ============================================
+' Función   : Aceptar
+' Propósito : Entrega el resultado a m_Documento y refresca la ventana
+' Parámetros: sLinea As String — la línea del registro
+'             hNueva As Image — la imagen resultante
+'             iPpp As Integer — los ppp nuevos; -1 si no cambian
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub Aceptar(sLinea As String, hNueva As Image, Optional iPpp As Integer = -1)
+
+  m_Documento.Registrar(sLinea, hNueva, iPpp)
+  FMain.RefrescarTodo()
+
+End
+
+' ============================================
+' Función   : RotarIzquierda
+' Propósito : Gira 90° en sentido antihorario. En el registro, «rotar -90»
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub RotarIzquierda()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim hNueva As Image
+
+  ' --- 2. GUARD ---
+  If Not m_Documento.HayDocumento() Then Return
+
+  ' --- 3. SOBRE UNA COPIA, ASIGNANDO EL RESULTADO ---
+  Try hNueva = m_Documento.Imagen().Copy()
+  If Not Error Then Try hNueva = hNueva.RotateLeft()
+  If Error Then
+    Message.Error("No se pudo girar la imagen:" & gb.NewLine & Error.Text)
+    Return
+  Endif
+
+  ' --- 4. RotateLeft = -rotate -90 (MEDIDO, VER LA CABECERA) ---
+  Aceptar("rotar -90", hNueva)
+
+End
+
+' ============================================
+' Función   : RotarDerecha
+' Propósito : Gira 90° en sentido horario. En el registro, «rotar 90»
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub RotarDerecha()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim hNueva As Image
+
+  ' --- 2. GUARD ---
+  If Not m_Documento.HayDocumento() Then Return
+
+  ' --- 3. SOBRE UNA COPIA, ASIGNANDO EL RESULTADO ---
+  Try hNueva = m_Documento.Imagen().Copy()
+  If Not Error Then Try hNueva = hNueva.RotateRight()
+  If Error Then
+    Message.Error("No se pudo girar la imagen:" & gb.NewLine & Error.Text)
+    Return
+  Endif
+
+  ' --- 4. RotateRight = -rotate 90 (MEDIDO, VER LA CABECERA) ---
+  Aceptar("rotar 90", hNueva)
+
+End
+
+' ============================================
+' Función   : Recortar
+' Propósito : Recorta a la región indicada. Las coordenadas son las de la
+'             copia de trabajo en este momento, y coinciden con las del
+'             original con las operaciones anteriores reproducidas (AR-01)
+' Parámetros: iX As Integer — esquina superior izquierda, en px
+'             iY As Integer — ídem
+'             iAncho As Integer — ancho de la región, en px
+'             iAlto As Integer — alto de la región, en px
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Recortar(iX As Integer, iY As Integer, iAncho As Integer, iAlto As Integer)
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim hNueva As Image
+
+  ' --- 2. GUARDS: DOCUMENTO Y REGIÓN DENTRO DE LA IMAGEN ---
+  If Not m_Documento.HayDocumento() Then Return
+  If iAncho < 1 Or iAlto < 1 Or iX < 0 Or iY < 0 Then Return
+  If iX + iAncho > m_Documento.Imagen().W Or iY + iAlto > m_Documento.Imagen().H Then Return
+
+  ' --- 3. Copy(x, y, w, h) DEVUELVE UNA IMAGEN NUEVA ---
+  Try hNueva = m_Documento.Imagen().Copy(iX, iY, iAncho, iAlto)
+  If Error Then
+    Message.Error("No se pudo recortar la imagen:" & gb.NewLine & Error.Text)
+    Return
+  Endif
+
+  ' --- 4. EL MISMO ORDEN QUE LEE comun.sh: ANCHO ALTO X Y ---
+  Aceptar("recortar " & CStr(iAncho) & " " & CStr(iAlto) & " " & CStr(iX) & " " & CStr(iY), hNueva)
+
+End
+
+' ============================================
+' Función   : CambiarTamanio
+' Propósito : Lleva la imagen a otras medidas en píxeles, con los ppp que
+'             correspondan (los decide FAjustesTamanio: mismo tamaño impreso,
+'             o los mismos ppp)
+' Parámetros: iAncho As Integer — ancho nuevo, en px
+'             iAlto As Integer — alto nuevo, en px
+'             iPpp As Integer — ppp de la salida después del cambio
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub CambiarTamanio(iAncho As Integer, iAlto As Integer, iPpp As Integer)
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim hNueva As Image
+
+  ' --- 2. GUARDS ---
+  If Not m_Documento.HayDocumento() Then Return
+  If iAncho < 1 Or iAlto < 1 Or iPpp < 0 Then Return
+
+  ' --- 3. Stretch DEVUELVE UNA IMAGEN NUEVA ---
+  Try hNueva = m_Documento.Imagen().Stretch(iAncho, iAlto)
+  If Error Then
+    Message.Error("No se pudo cambiar el tamaño:" & gb.NewLine & Error.Text)
+    Return
+  Endif
+
+  ' --- 4. comun.sh LO REPRODUCE CON -resize <ancho>x<alto>! ---
+  Aceptar("tamano " & CStr(iAncho) & " " & CStr(iAlto), hNueva, iPpp)
+
+End
+
+' ============================================
+' Función   : AplicarEfecto
+' Propósito : Lo común de Normalizar, Enfocar y Quitar motas: aviso de tono,
+'             copia, efecto (modifica en su lugar) y registro
+' Parámetros: sEfecto As String — «normalizar», «enfocar» o «motas»
+'             sQue As String — el nombre para los mensajes
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub AplicarEfecto(sEfecto As String, sQue As String)
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim hNueva As Image
+
+  ' --- 2. GUARDS ---
+  If Not m_Documento.HayDocumento() Then Return
+  If Not AceptarTono(sQue) Then Return
+
+  ' --- 3. COPIA Y EFECTO (gb.image.effect MODIFICA EN SU LUGAR) ---
+  Try hNueva = m_Documento.Imagen().Copy()
+  If Error Then
+    Message.Error(sQue & " no se pudo aplicar:" & gb.NewLine & Error.Text)
+    Return
+  Endif
+  Select Case sEfecto
+    Case "normalizar"
+      Try hNueva.Normalize()
+    Case "enfocar"
+      Try hNueva.Sharpen()
+    Case "motas"
+      Try hNueva.Despeckle()
+  End Select
+  If Error Then
+    Message.Error(sQue & " no se pudo aplicar:" & gb.NewLine & Error.Text)
+    Return
+  Endif
+
+  Aceptar("tono " & sEfecto, hNueva)
+
+End
+
+' ============================================
+' Función   : Normalizar
+' Propósito : Estira el rango tonal (Normalize)
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Normalizar()
+
+  AplicarEfecto("normalizar", "Normalizar")
+
+End
+
+' ============================================
+' Función   : Enfocar
+' Propósito : Enfoca (Sharpen)
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Enfocar()
+
+  AplicarEfecto("enfocar", "Enfocar")
+
+End
+
+' ============================================
+' Función   : QuitarMotas
+' Propósito : Quita motas y ruido (Despeckle)
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub QuitarMotas()
+
+  AplicarEfecto("motas", "Quitar motas")
+
+End
+
+' ============================================
+' Función   : IniciarBalance
+' Propósito : Abre el balance: aviso de tono y copia prístina de referencia
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si se puede previsualizar
+' ============================================
+Public Function IniciarBalance() As Boolean
+
+  ' --- 1. GUARDS ---
+  If Not m_Documento.HayDocumento() Then Return False
+  If Not AceptarTono("El balance") Then Return False
+
+  ' --- 2. LA REFERENCIA: LA IMAGEN DEL DOCUMENTO, QUE NADIE MODIFICA ---
+  $hBaseBalance = m_Documento.Imagen()
+  $hPreviaBalance = Null
+  Return True
+
+End
+
+' ============================================
+' Función   : PreviewBalance
+' Propósito : Aplica el balance a una copia de la referencia y la muestra. No
+'             toca el documento: es solo vista previa
+' Parámetros: fBrillo As Float — de -1 a 1
+'             fContraste As Float — de -1 a 1
+'             fGamma As Float — de -1 a 1
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub PreviewBalance(fBrillo As Float, fContraste As Float, fGamma As Float)
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim hPrevia As Image
+
+  ' --- 2. GUARD: HACE FALTA LA REFERENCIA ---
+  If $hBaseBalance = Null Then Return
+
+  ' --- 3. DESDE LA REFERENCIA, NUNCA ACUMULANDO (Balance MODIFICA EN SU LUGAR) ---
+  Try hPrevia = $hBaseBalance.Copy()
+  If Not Error Then Try hPrevia.Balance(fBrillo, fContraste, fGamma)
+  If Error Then
+    Message.Error("No se pudo aplicar el balance:" & gb.NewLine & Error.Text)
+    Return
+  Endif
+
+  $hPreviaBalance = hPrevia
+  FMain.MostrarImagen(hPrevia)
+
+End
+
+' ============================================
+' Función   : AplicarBalance
+' Propósito : Confirma la vista previa como operación del documento. Sin
+'             vista previa (los tres valores en cero) no hay nada que aplicar
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub AplicarBalance()
+
+  ' --- 1. LO QUE SE VA A REGISTRAR ---
+  If $hPreviaBalance <> Null Then
+    $hBaseBalance = Null
+    FMain.MostrarImagen(Null)
+    Aceptar("tono balance", $hPreviaBalance)
+  Else
+    CancelarBalance()
+  Endif
+  $hPreviaBalance = Null
+
+End
+
+' ============================================
+' Función   : CancelarBalance
+' Propósito : Descarta la vista previa y vuelve a mostrar el documento
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub CancelarBalance()
+
+  $hBaseBalance = Null
+  $hPreviaBalance = Null
+  FMain.MostrarImagen(Null)
+
+End

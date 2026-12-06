@@ -1,0 +1,227 @@
+' Gambas module file
+
+' ==========================================================
+' MÓDULO    : m_Destinos
+' PROPÓSITO : LOS DESTINOS DE gbArte, LEÍDOS DE destinos.conf (AR-01). EL
+'             ARCHIVO ES LA ÚNICA FUENTE: PASAR A LA EDICIÓN 2013 DE LA NORMA ES
+'             CAMBIAR ESE ARCHIVO, NO EL CÓDIGO. LO LEEN TAMBIÉN LOS SCRIPTS
+'             (comun.sh, leer_destino) Y preparar_perfiles.sh.
+'             UNA LÍNEA POR DESTINO, CINCO CAMPOS: id|nombre|tipo|perfil|base
+'               tipo  cmyk | gris | rgb
+'               base  EL PERFIL CON QUE SE RASTERIZA UN PDF PARA ESE DESTINO
+'             LOS FORMATOS DE SALIDA SALEN DEL TIPO: JPG EN CMYK Y GRIS; JPG O
+'             PNG EN RGB (PNG SOLO SI EL ORIGINAL TIENE TRANSPARENCIA, ESO LO
+'             DECIDE m_Documento).
+' DEPENDENCIAS: m_InicioCierre (RutaRecursos), m_Nombres
+' ==========================================================
+
+' LOS CAMPOS, UN ARREGLO POR CAMPO, EN EL ORDEN DEL ARCHIVO (EL DEL COMBO)
+Private $aId As New String[]
+Private $aNombre As New String[]
+Private $aTipo As New String[]
+Private $aPerfil As New String[]
+Private $aBase As New String[]
+
+' ============================================
+' Función   : Cargar
+' Propósito : Lee destinos.conf y valida cada línea. Una línea mal formada
+'             frena todo: un destino que no se entiende no se adivina
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si quedó al menos un destino válido
+' ============================================
+Public Function Cargar() As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sRuta As String
+  Dim sContenido As String
+  Dim sLinea As String
+  Dim aCampos As String[]
+  Dim iLinea As Integer
+  Dim sProblema As String
+
+  $aId = New String[]
+  $aNombre = New String[]
+  $aTipo = New String[]
+  $aPerfil = New String[]
+  $aBase = New String[]
+
+  ' --- 2. LEER EL ARCHIVO, AL LADO DE engine/ (SC-11) ---
+  sRuta = m_InicioCierre.RutaRecursos() &/ "destinos.conf"
+  Try sContenido = File.Load(sRuta)
+  If Error Then
+    Message.Error("No se pudo leer la lista de destinos:" & gb.NewLine & sRuta &
+      gb.NewLine & gb.NewLine & Error.Text)
+    Return False
+  Endif
+
+  ' --- 3. UNA LÍNEA POR DESTINO; LAS DE # Y LAS VACÍAS SE SALTEAN ---
+  For Each sLinea In Split(sContenido, "\n")
+    Inc iLinea
+    If Trim(sLinea) = "" Then Continue
+    If Left(sLinea, 1) = "#" Then Continue
+
+    ' Split SIN CARÁCTER DE ESCAPE (EL VALOR POR OMISIÓN): UN NOMBRE PUEDE
+    ' LLEVAR PARÉNTESIS Y COMAS. LOS CAMPOS VACÍOS SE CONSERVAN Y SE CUENTAN
+    aCampos = Split(sLinea, "|")
+    sProblema = ""
+    If aCampos.Count <> 5 Then
+      sProblema = "tiene " & CStr(aCampos.Count) & " campos y deben ser 5 (id|nombre|tipo|perfil|base)"
+    Else If Not m_Nombres.EsNombreValido(aCampos[0]) Then
+      sProblema = "el id «" & aCampos[0] & "» no cumple la regla de nombres"
+    Else If aCampos[2] <> "cmyk" And aCampos[2] <> "gris" And aCampos[2] <> "rgb" Then
+      sProblema = "el tipo «" & aCampos[2] & "» no es cmyk, gris ni rgb"
+    Else If aCampos[1] = "" Or aCampos[3] = "" Or aCampos[4] = "" Then
+      sProblema = "tiene un campo vacío"
+    Else If $aId.Exist(aCampos[0]) Then
+      sProblema = "el id «" & aCampos[0] & "» está repetido"
+    Endif
+
+    If sProblema <> "" Then
+      Message.Error("La lista de destinos tiene un error en la línea " & CStr(iLinea) & ":" & gb.NewLine &
+        sProblema & "." & gb.NewLine & gb.NewLine & sRuta)
+      Return False
+    Endif
+
+    $aId.Add(aCampos[0])
+    $aNombre.Add(aCampos[1])
+    $aTipo.Add(aCampos[2])
+    $aPerfil.Add(aCampos[3])
+    $aBase.Add(aCampos[4])
+  Next
+
+  ' --- 4. SIN DESTINOS NO HAY NADA QUE HACER ---
+  If $aId.Count = 0 Then
+    Message.Error("La lista de destinos está vacía:" & gb.NewLine & sRuta)
+    Return False
+  Endif
+
+  Return True
+
+End
+
+' ============================================
+' Función   : Cantidad
+' Propósito : Cuántos destinos hay
+' Parámetros: (ninguno)
+' Retorna   : Integer — la cantidad
+' ============================================
+Public Function Cantidad() As Integer
+
+  Return $aId.Count
+
+End
+
+' ============================================
+' Función   : Indice
+' Propósito : La posición de un destino por su id
+' Parámetros: sId As String — el id
+' Retorna   : Integer — la posición, o -1 si no existe
+' ============================================
+Public Function Indice(sId As String) As Integer
+
+  Return $aId.Find(sId)
+
+End
+
+' ============================================
+' Función   : Id
+' Propósito : El id del destino de una posición
+' Parámetros: iIndice As Integer — la posición (0 a Cantidad - 1)
+' Retorna   : String — el id
+' ============================================
+Public Function Id(iIndice As Integer) As String
+
+  Return $aId[iIndice]
+
+End
+
+' ============================================
+' Función   : Nombre
+' Propósito : El nombre que ve el usuario
+' Parámetros: sId As String — el id
+' Retorna   : String — el nombre, o "" si el id no existe
+' ============================================
+Public Function Nombre(sId As String) As String
+
+  ' --- UN id INEXISTENTE DA VACÍO: EL LLAMADOR NO DEBE PASARLO, PERO NO SE CAE ---
+  If Indice(sId) < 0 Then Return ""
+  Return $aNombre[Indice(sId)]
+
+End
+
+' ============================================
+' Función   : Tipo
+' Propósito : El tipo de color del destino
+' Parámetros: sId As String — el id
+' Retorna   : String — «cmyk», «gris» o «rgb»; "" si el id no existe
+' ============================================
+Public Function Tipo(sId As String) As String
+
+  If Indice(sId) < 0 Then Return ""
+  Return $aTipo[Indice(sId)]
+
+End
+
+' ============================================
+' Función   : Perfil
+' Propósito : El archivo de perfil del destino (sin carpeta)
+' Parámetros: sId As String — el id
+' Retorna   : String — el nombre del archivo; "" si el id no existe
+' ============================================
+Public Function Perfil(sId As String) As String
+
+  If Indice(sId) < 0 Then Return ""
+  Return $aPerfil[Indice(sId)]
+
+End
+
+' ============================================
+' Función   : Base
+' Propósito : El perfil con que se rasteriza un PDF para el destino
+' Parámetros: sId As String — el id
+' Retorna   : String — el nombre del archivo; "" si el id no existe
+' ============================================
+Public Function Base(sId As String) As String
+
+  If Indice(sId) < 0 Then Return ""
+  Return $aBase[Indice(sId)]
+
+End
+
+' ============================================
+' Función   : Extensiones
+' Propósito : Los formatos de salida del destino, por su tipo (AR-01)
+' Parámetros: sId As String — el id
+' Retorna   : String[] — ["jpg"] en CMYK y gris; ["jpg", "png"] en RGB
+' ============================================
+Public Function Extensiones(sId As String) As String[]
+
+  If Tipo(sId) = "rgb" Then Return ["jpg", "png"]
+  Return ["jpg"]
+
+End
+
+' ============================================
+' Función   : PerfilesFaltantes
+' Propósito : Los perfiles (de destino y de base) que no están en la carpeta
+' Parámetros: sCarpeta As String — la carpeta de perfiles
+' Retorna   : String[] — los nombres que faltan, sin repetir; vacío si están
+' ============================================
+Public Function PerfilesFaltantes(sCarpeta As String) As String[]
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim aFaltantes As New String[]
+  Dim iIndice As Integer
+  Dim sArchivo As String
+
+  ' --- 2. CADA DESTINO, SU PERFIL Y SU BASE ---
+  For iIndice = 0 To $aId.Count - 1
+    For Each sArchivo In [$aPerfil[iIndice], $aBase[iIndice]]
+      If Exist(sCarpeta &/ sArchivo) Then Continue
+      If Not aFaltantes.Exist(sArchivo) Then aFaltantes.Add(sArchivo)
+    Next
+  Next
+
+  Return aFaltantes
+
+End

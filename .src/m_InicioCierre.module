@@ -1,0 +1,255 @@
+' Gambas module file
+
+' ==========================================================
+' MÓDULO    : m_InicioCierre
+' PROPÓSITO : RUTAS DE gbArte Y CONTROLES AL ARRANCAR (AR-01).
+'             - RutaRecursos: LOS RECURSOS DEL PAQUETE SE LEEN EN SU LUGAR,
+'               COMO EN gbpublisher (SC-11): .hidden/ DESDE EL IDE,
+'               /usr/share/gbarte INSTALADO. NUNCA UNA RUTA FIJA: HARÍA CORRER
+'               AL IDE CON LOS SCRIPTS DEL PAQUETE INSTALADO.
+'             - RutaPerfiles: LOS PERFILES NO VIAJAN CON gbArte (AR-06). LOS
+'               ARMA EL INSTALADOR EN /usr/share/gbarte/perfiles; DESDE EL IDE,
+'               ~/.gbarte/perfiles, ARMADA UNA VEZ CON preparar_perfiles.sh.
+'             - ~/.gbarte/: LO DEL USUARIO. trabajo/ SE VACÍA AL ABRIR OTRO
+'               DOCUMENTO; estado/ GUARDA LOS ARCHIVOS DE ESTADO DE LA LANZADORA.
+' DEPENDENCIAS: m_Destinos
+' ==========================================================
+
+' LO QUE TIENE QUE ESTAR EN EL SISTEMA PARA QUE gbArte TRABAJE (DEPENDENCIAS
+' DEL .deb, AR-01). python3 Y unzip LOS USA SOLO EL INSTALADOR
+Private $aHerramientas As String[] = ["convert", "identify", "gs", "bash"]
+
+' LOS PERFILES ESTÁN COMPLETOS: SIN ELLOS SE PUEDE ABRIR Y MIRAR, PERO NO
+' MEDIR NI GUARDAR. LO FIJA ControlarAlArrancar
+Private $bPerfilesCompletos As Boolean = False
+
+' ============================================
+' Función   : DesdeIDE
+' Propósito : Dice si gbArte corre desde el IDE de Gambas: los scripts de
+'             engine/ están en .hidden/ del proyecto
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True desde el IDE
+' ============================================
+Public Function DesdeIDE() As Boolean
+
+  Return Exist(Application.Path &/ ".hidden" &/ "engine" &/ "comun.sh")
+
+End
+
+' ============================================
+' Función   : RutaRecursos
+' Propósito : La carpeta de los recursos del paquete: engine/ y destinos.conf
+' Parámetros: (ninguno)
+' Retorna   : String — .hidden/ del proyecto desde el IDE; /usr/share/gbarte
+'             instalado
+' ============================================
+Public Function RutaRecursos() As String
+
+  If DesdeIDE() Then Return Application.Path &/ ".hidden"
+  Return "/usr/share/gbarte"
+
+End
+
+' ============================================
+' Función   : RutaUsuario
+' Propósito : La carpeta de gbArte del usuario
+' Parámetros: (ninguno)
+' Retorna   : String — ~/.gbarte
+' ============================================
+Public Function RutaUsuario() As String
+
+  Return User.Home &/ ".gbarte"
+
+End
+
+' ============================================
+' Función   : RutaPerfiles
+' Propósito : La carpeta de perfiles que leen los scripts. m_Lanzadora la pasa
+'             en GBARTE_PERFILES a cada uno: comun.sh la usa en lugar de la
+'             del paquete
+' Parámetros: (ninguno)
+' Retorna   : String — ~/.gbarte/perfiles desde el IDE;
+'             /usr/share/gbarte/perfiles instalado
+' ============================================
+Public Function RutaPerfiles() As String
+
+  If DesdeIDE() Then Return RutaUsuario() &/ "perfiles"
+  Return "/usr/share/gbarte/perfiles"
+
+End
+
+' ============================================
+' Función   : RutaTrabajo
+' Propósito : La carpeta de trabajo del documento abierto
+' Parámetros: (ninguno)
+' Retorna   : String — ~/.gbarte/trabajo
+' ============================================
+Public Function RutaTrabajo() As String
+
+  Return RutaUsuario() &/ "trabajo"
+
+End
+
+' ============================================
+' Función   : RutaEstado
+' Propósito : La carpeta de los archivos de estado de m_Lanzadora. Aparte de
+'             trabajo/, que se vacía al abrir otro documento
+' Parámetros: (ninguno)
+' Retorna   : String — ~/.gbarte/estado
+' ============================================
+Public Function RutaEstado() As String
+
+  Return RutaUsuario() &/ "estado"
+
+End
+
+' ============================================
+' Función   : PerfilesCompletos
+' Propósito : Dice si están todos los perfiles de los destinos. Lo consultan
+'             el guardado y el cuentagotas antes de lanzar un script
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si ControlarAlArrancar los encontró todos
+' ============================================
+Public Function PerfilesCompletos() As Boolean
+
+  Return $bPerfilesCompletos
+
+End
+
+' ============================================
+' Función   : PrepararCarpetas
+' Propósito : Crea ~/.gbarte, trabajo/ y estado/ si faltan
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si quedaron las tres
+' ============================================
+Public Function PrepararCarpetas() As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sCarpeta As String
+
+  ' --- 2. LAS TRES, EN ORDEN: LA PRIMERA CONTIENE A LAS OTRAS ---
+  For Each sCarpeta In [RutaUsuario(), RutaTrabajo(), RutaEstado()]
+    If Not Exist(sCarpeta) Then
+      Try Mkdir sCarpeta
+      If Error Then
+        Message.Error("No se pudo crear la carpeta de gbArte:" & gb.NewLine & sCarpeta &
+          gb.NewLine & gb.NewLine & Error.Text)
+        Return False
+      Endif
+    Endif
+  Next
+
+  Return True
+
+End
+
+' ============================================
+' Función   : VaciarTrabajo
+' Propósito : Borra los archivos de trabajo/ al abrir otro documento (AR-01).
+'             Solo archivos y solo de esa carpeta: no recorre subcarpetas
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si quedó vacía
+' ============================================
+Public Function VaciarTrabajo() As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sArchivo As String
+  Dim aArchivos As String[]
+
+  ' --- 2. LA CARPETA TIENE QUE EXISTIR ---
+  If Not PrepararCarpetas() Then Return False
+
+  ' --- 3. LISTAR TODOS LOS ARCHIVOS: "*" Y gb.File, NO "*.*" (GV-01) ---
+  Try aArchivos = Dir(RutaTrabajo(), "*", gb.File)
+  If Error Then
+    Message.Error("No se pudo leer la carpeta de trabajo:" & gb.NewLine & Error.Text)
+    Return False
+  Endif
+
+  ' --- 4. BORRAR. UN ARCHIVO QUE NO SE PUEDE BORRAR FRENA: QUEDARÍA MEZCLADO
+  '        CON LOS DEL DOCUMENTO NUEVO ---
+  For Each sArchivo In aArchivos
+    Try Kill RutaTrabajo() &/ sArchivo
+    If Error Then
+      Message.Error("No se pudo vaciar la carpeta de trabajo:" & gb.NewLine &
+        RutaTrabajo() &/ sArchivo & gb.NewLine & gb.NewLine & Error.Text)
+      Return False
+    Endif
+  Next
+
+  Return True
+
+End
+
+' ============================================
+' Función   : HerramientaPresente
+' Propósito : Dice si un programa está en el PATH. Por Exec con argumentos y
+'             no por Shell: el nombre no pasa por sh -c (GV-06)
+' Parámetros: sPrograma As String — el nombre del programa
+' Retorna   : Boolean — True si command -v lo encuentra
+' ============================================
+Private Function HerramientaPresente(sPrograma As String) As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sSalida As String
+
+  ' --- 2. command -v ESCRIBE LA RUTA EN stdout SI LO ENCUENTRA (GV-20) ---
+  Try Exec ["sh", "-c", "command -v \"$1\"", "sh", sPrograma] To sSalida
+  If Error Then Return False
+
+  Return Trim(sSalida) <> ""
+
+End
+
+' ============================================
+' Función   : ControlarAlArrancar
+' Propósito : Lo que gbArte necesita para arrancar: sus carpetas, destinos.conf
+'             y las herramientas del sistema (si falta algo de esto, no arranca).
+'             Además, los perfiles: si falta alguno, avisa cuál y cómo
+'             prepararlo, y arranca igual, para abrir y mirar.
+' Parámetros: (ninguno)
+' Retorna   : Boolean — False si gbArte no puede arrancar
+' ============================================
+Public Function ControlarAlArrancar() As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sHerramienta As String
+  Dim aFaltantes As New String[]
+  Dim aPerfiles As String[]
+  Dim sComo As String
+
+  ' --- 2. CARPETAS DEL USUARIO ---
+  If Not PrepararCarpetas() Then Return False
+
+  ' --- 3. DESTINOS (m_Destinos YA INFORMÓ EL MOTIVO SI NO PUDO) ---
+  If Not m_Destinos.Cargar() Then Return False
+
+  ' --- 4. HERRAMIENTAS DEL SISTEMA ---
+  For Each sHerramienta In $aHerramientas
+    If Not HerramientaPresente(sHerramienta) Then aFaltantes.Add(sHerramienta)
+  Next
+  If aFaltantes.Count > 0 Then
+    Message.Error("Faltan programas que gbArte necesita:" & gb.NewLine & gb.NewLine &
+      aFaltantes.Join(", ") & gb.NewLine & gb.NewLine &
+      "Vienen con los paquetes imagemagick y ghostscript.")
+    Return False
+  Endif
+
+  ' --- 5. PERFILES: SIN ELLOS SE ABRE Y SE MIRA, PERO NO SE MIDE NI SE GUARDA ---
+  aPerfiles = m_Destinos.PerfilesFaltantes(RutaPerfiles())
+  $bPerfilesCompletos = (aPerfiles.Count = 0)
+  If Not $bPerfilesCompletos Then
+    If DesdeIDE() Then
+      sComo = "Desde el IDE, los perfiles se arman una vez con:" & gb.NewLine & gb.NewLine &
+        "bash .hidden/engine/preparar_perfiles.sh <eci_offset_2009.zip> " & RutaPerfiles()
+    Else
+      sComo = "Los arma el instalador de gbArte: volvé a correrlo."
+    Endif
+    Message.Warning("Faltan perfiles de color en:" & gb.NewLine & RutaPerfiles() & gb.NewLine & gb.NewLine &
+      aPerfiles.Join(gb.NewLine) & gb.NewLine & gb.NewLine & sComo & gb.NewLine & gb.NewLine &
+      "Mientras tanto se puede abrir y mirar, pero no medir ni guardar.")
+  Endif
+
+  Return True
+
+End

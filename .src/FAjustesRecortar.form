@@ -1,0 +1,39 @@
+# Gambas Form File 3.0
+
+{ Form Form
+  Move(0,0,960,600)
+  #Scaled = False
+  Text = ("Recortar")
+  Arrangement = Arrange.Vertical
+  Centered = True
+  Spacing = True
+  Margin = True
+  Padding = 4
+  { hbxInforme HBox
+    Move(0,0,940,36)
+    { lblRecortar Label
+      Move(0,0,940,36)
+      Expand = True
+      Alignment = Align.Center
+    }
+  }
+  { dwRecortar DrawingArea
+    Move(0,40,940,500)
+    Background = Color.Gray
+    Expand = True
+  }
+  { hbxBotones HBox
+    Move(0,544,940,36)
+    { Spring1 Spring
+      Move(0,0,441,36)
+    }
+    { btnAplicar Button
+      Move(729,0,100,36)
+      Text = ("Aplicar")
+    }
+    { btnCerrar Button
+      Move(828,0,100,36)
+      Text = ("Cancelar")
+    }
+  }
+}

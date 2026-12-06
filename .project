@@ -1,0 +1,45 @@
+# Gambas Project File 3.0
+Title=gbArte
+Startup=FMain
+Icon=iconos/gbArte.svg
+Version=0.0.1
+Component=gb.image
+Component=gb.term
+Component=gb.image.effect
+Component=gb.qt6
+Component=gb.form
+Component=gb.form.terminal
+Component=gb.desktop
+Component=gb.desktop.x11
+StartupEnvironment=GB_GUI=gb.qt6
+StartupEnvironment=GB_GUI_PLATFORM=x11
+StartupEnvironment=GB_GUI_DARK_THEME=0
+StartupEnvironment=GB_STOCK_DEBUG=0
+StartupEnvironment=GB_GUI_BUSY=0
+StartupEnvironment=GTK_THEME=Adwaita
+StartupEnvironment=QT_STYLE_OVERRIDE=Fusion
+StartupEnvironment=QT_FONT_DPI=96
+StartupEnvironment=QT_AUTO_SCREEN_SCALE_FACTOR=0
+StartupEnvironment=QT_SCALE_FACTOR=1
+StartupEnvironment=QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough
+StartupEnvironment=QT_QPA_PLATFORM=xcb
+StartupEnvironment=QT_ENABLE_HIGHDPI_SCALING=1
+StartupEnvironment=GDK_SCALE=1
+StartupEnvironment=GDK_DPI_SCALE=1
+StartupEnvironment=LIBOVERLAY_SCROLLBAR=0
+StartupEnvironment=FONTCONFIG_DPI=96
+Description="gbArte trata las imágenes de tapas y folletos de libros: recorta, gira, ajusta y entrega en CMYK o gris para imprenta (FOGRA) y en RGB para pantalla."
+Authors="Alberto Moyano"
+TabSize=2
+Language=es
+Maintainer=Alberto Moyano
+Vendor=albertomoyano
+Address=alberto.alejandro.moyano@gmail.com
+Url=https://github.com/albertomoyano/gbArte
+License=GNU General Public License 3.0
+PackageName=gbarte-0.0.1
+RuntimeVersion="3.22"
+Packager=1
+Systems=ubuntu
+ExtraDependencies=*:"imagemagick\t\t\nghostscript\t\t\npython3-pil\t\t\nunzip\t\t"
+ExtraFiles=*:"engine\t/usr/share/gbarte\ndestinos.conf\t/usr/share/gbarte"

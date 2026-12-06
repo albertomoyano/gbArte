@@ -1,0 +1,809 @@
+' Gambas module file
+
+' ==========================================================
+' MÓDULO    : m_Documento
+' PROPÓSITO : EL ESTADO DEL DOCUMENTO ABIERTO EN gbArte (AR-01, EL DISEÑO).
+'             UN DOCUMENTO POR VEZ. LO ABIERTO ES EL ORIGINAL: LA FUENTE DE LA
+'             SALIDA CUANDO NO HAY AJUSTES DE TONO. EL ORIGINAL NO SE SOBRESCRIBE
+'             NUNCA; LO GUARDADO ES UNA SALIDA, NO OTRO DOCUMENTO.
+'             GUARDA: ORIGINAL (Y, SI ES UN PDF, LA PÁGINA RASTERIZADA QUE HACE
+'             DE ORIGINAL PARA LOS SCRIPTS), DESTINO, SALIDA, ppp, VERSIÓN,
+'             CAMBIOS SIN GUARDAR (SC-06), LA IMAGEN EN MEMORIA (LA COPIA DE
+'             TRABAJO sRGB DE 8 BITS, AR-02), EL REGISTRO DE OPERACIONES Y LA
+'             PILA DE DESHACER.
+'             EL REGISTRO, UNA OPERACIÓN POR LÍNEA, LO LEE comun.sh:
+'               rotar 90 | rotar -90
+'               recortar <ancho> <alto> <x> <y>
+'               tamano <ancho> <alto>
+'               tono <nombre>
+'             LAS DE GEOMETRÍA SE REPRODUCEN SOBRE EL ORIGINAL; UNA SOLA DE TONO
+'             HACE QUE LA SALIDA SALGA DE LA COPIA DE TRABAJO.
+'             LA VERSIÓN SUBE CON CADA CAMBIO DE IMAGEN O DE DESTINO: INVALIDA EL
+'             CRUDO DEL CUENTAGOTAS Y LA COPIA trabajo.png SIN BORRAR NADA A MANO.
+' DEPENDENCIAS: m_InicioCierre, m_Destinos, m_Lanzadora, m_Nombres.
+'             EL GUARD DE CAMBIOS SIN GUARDAR (ConfirmarDescartarCambios) LO
+'             LLAMA FMain AL PRINCIPIO DE CADA ACCIÓN QUE CAMBIA EL DOCUMENTO,
+'             ANTES DE CUALQUIER DIÁLOGO (SC-06): Abrir Y AbrirPdf NO PREGUNTAN.
+' ==========================================================
+
+' LOS ARCHIVOS DE LA CARPETA DE TRABAJO (~/.gbarte/trabajo/)
+Private Const ARCHIVO_TRABAJO As String = "trabajo.png"
+Private Const ARCHIVO_DATOS As String = "original.txt"
+Private Const ARCHIVO_REGISTRO As String = "registro.txt"
+
+' PLAZOS DE LA LANZADORA, EN SEGUNDOS: DESPUÉS PREGUNTA SI SEGUIR ESPERANDO
+Private Const PLAZO_ABRIR As Float = 120
+Private Const PLAZO_EXPORTAR As Float = 300
+
+' --- EL ORIGINAL ---
+Private $sOriginal As String          ' EL ARCHIVO QUE ABRIÓ EL USUARIO (JPG, PNG O PDF)
+Private $sFuente As String            ' EL QUE LEEN LOS SCRIPTS: EL ORIGINAL, O LA PÁGINA RASTERIZADA
+Private $bEsPdf As Boolean
+Private $iPaginaPdf As Integer
+Private $iPppPdf As Integer
+Private $cOriginal As Collection      ' LO QUE abrir.sh MIDIÓ (original.txt)
+
+' --- DESTINO Y SALIDA ---
+' EL DESTINO SOBREVIVE AL CAMBIO DE DOCUMENTO: ES LA ELECCIÓN DEL COMBO
+Private $sDestino As String
+Private $sSalida As String            ' "" HASTA EL PRIMER GUARDADO
+Private $sDestinoSalida As String     ' EL DESTINO CON QUE SE ELIGIÓ $sSalida
+
+' --- LA IMAGEN Y SU HISTORIA ---
+Private $hImagen As Image
+Private $aRegistro As New String[]
+Private $iRegistroBase As Integer     ' LÍNEAS QUE NO SE DESHACEN (LA REDUCCIÓN AL ABRIR)
+Private $iPpp As Integer              ' ppp DE LA SALIDA; 0 = LOS DEL ORIGINAL
+Private $iVersion As Integer
+Private $iVersionTrabajo As Integer   ' LA VERSIÓN QUE TIENE ESCRITA trabajo.png
+Private $bCambios As Boolean
+
+' --- DESHACER: LA IMAGEN, CUÁNTAS LÍNEAS TENÍA EL REGISTRO Y LOS ppp ---
+Private $aPilaImagen As New Image[]
+Private $aPilaRegistro As New Integer[]
+Private $aPilaPpp As New Integer[]
+
+' ============================================
+' Función   : HayDocumento
+' Propósito : Guard común: hay un documento abierto
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si hay
+' ============================================
+Public Function HayDocumento() As Boolean
+
+  Return $hImagen <> Null
+
+End
+
+' ============================================
+' Función   : Imagen
+' Propósito : La imagen en memoria, para el visor y las operaciones. Las
+'             operaciones no la modifican: devuelven una nueva y la entregan
+'             a Registrar
+' Parámetros: (ninguno)
+' Retorna   : Image — la copia de trabajo en memoria; Null sin documento
+' ============================================
+Public Function Imagen() As Image
+
+  Return $hImagen
+
+End
+
+' ============================================
+' Función   : Original
+' Propósito : La ruta del archivo que abrió el usuario
+' Parámetros: (ninguno)
+' Retorna   : String — la ruta; "" sin documento
+' ============================================
+Public Function Original() As String
+
+  Return $sOriginal
+
+End
+
+' ============================================
+' Función   : Fuente
+' Propósito : La ruta que reciben los scripts como original: el mismo
+'             original, o la página rasterizada de un PDF
+' Parámetros: (ninguno)
+' Retorna   : String — la ruta; "" sin documento
+' ============================================
+Public Function Fuente() As String
+
+  Return $sFuente
+
+End
+
+' ============================================
+' Función   : EsPdf
+' Propósito : Dice si el documento abierto es una página de un PDF
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si lo es
+' ============================================
+Public Function EsPdf() As Boolean
+
+  Return $bEsPdf
+
+End
+
+' ============================================
+' Función   : Destino
+' Propósito : El id del destino elegido
+' Parámetros: (ninguno)
+' Retorna   : String — el id; "" si todavía no se eligió
+' ============================================
+Public Function Destino() As String
+
+  Return $sDestino
+
+End
+
+' ============================================
+' Función   : Salida
+' Propósito : La ruta de la salida del destino actual
+' Parámetros: (ninguno)
+' Retorna   : String — la ruta; "" si todavía no se guardó para este destino
+' ============================================
+Public Function Salida() As String
+
+  Return $sSalida
+
+End
+
+' ============================================
+' Función   : Version
+' Propósito : La versión del documento. La usa el cuentagotas para saber si
+'             su crudo sigue valiendo
+' Parámetros: (ninguno)
+' Retorna   : Integer — la versión
+' ============================================
+Public Function Version() As Integer
+
+  Return $iVersion
+
+End
+
+' ============================================
+' Función   : HayCambios
+' Propósito : Dice si hay operaciones sin guardar
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si las hay
+' ============================================
+Public Function HayCambios() As Boolean
+
+  Return $bCambios
+
+End
+
+' ============================================
+' Función   : PuedeDeshacer
+' Propósito : Dice si hay algo en la pila de deshacer
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si lo hay
+' ============================================
+Public Function PuedeDeshacer() As Boolean
+
+  Return $aPilaImagen.Count > 0
+
+End
+
+' ============================================
+' Función   : DatoOriginal
+' Propósito : Un dato del original, tal como lo midió abrir.sh: ancho, alto,
+'             espacio, tipo, profundidad, perfil, ppp, alfa, formato,
+'             trabajo_ancho, trabajo_alto, reduccion
+' Parámetros: sClave As String — la clave
+' Retorna   : String — el valor; "" sin documento o si la clave no está
+' ============================================
+Public Function DatoOriginal(sClave As String) As String
+
+  If $cOriginal = Null Then Return ""
+  If Not $cOriginal.Exist(sClave) Then Return ""
+  Return $cOriginal[sClave]
+
+End
+
+' ============================================
+' Función   : Ppp
+' Propósito : La resolución que va a declarar la salida
+' Parámetros: (ninguno)
+' Retorna   : Integer — los ppp; 0 si el original no los declara y no se
+'             cambiaron
+' ============================================
+Public Function Ppp() As Integer
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iPpp As Integer
+
+  ' --- 2. 0 = LOS DEL ORIGINAL (LO MISMO QUE HACE comun.sh). UN VALOR QUE NO
+  '        ES NÚMERO DEJA 0: SALIDA SIN RESOLUCIÓN DECLARADA ---
+  If $iPpp > 0 Then Return $iPpp
+  Try iPpp = CInt(DatoOriginal("ppp"))
+  If Error Then iPpp = 0
+  Return iPpp
+
+End
+
+' ============================================
+' Función   : TieneTono
+' Propósito : Dice si el registro tiene alguna operación de tono: entonces la
+'             salida sale de la copia de trabajo (AR-01)
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si hay al menos una
+' ============================================
+Public Function TieneTono() As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sLinea As String
+
+  ' --- 2. UNA SOLA ALCANZA ---
+  For Each sLinea In $aRegistro
+    If Left(sLinea, 5) = "tono " Then Return True
+  Next
+
+  Return False
+
+End
+
+' ============================================
+' Función   : RutaTrabajoPng
+' Propósito : La ruta de la copia de trabajo
+' Parámetros: (ninguno)
+' Retorna   : String — ~/.gbarte/trabajo/trabajo.png
+' ============================================
+Public Function RutaTrabajoPng() As String
+
+  Return m_InicioCierre.RutaTrabajo() &/ ARCHIVO_TRABAJO
+
+End
+
+' ============================================
+' Función   : RutaRegistro
+' Propósito : La ruta del registro de operaciones
+' Parámetros: (ninguno)
+' Retorna   : String — ~/.gbarte/trabajo/registro.txt
+' ============================================
+Public Function RutaRegistro() As String
+
+  Return m_InicioCierre.RutaTrabajo() &/ ARCHIVO_REGISTRO
+
+End
+
+' ============================================
+' Función   : TextoTitulo
+' Propósito : El texto de la barra de título (AR-01): el original, la salida
+'             y el destino. «tapa.jpg → tapa-cartulina.jpg · CMYK para
+'             cartulina». Sin salida todavía, la flecha apunta a «(sin guardar)»
+' Parámetros: (ninguno)
+' Retorna   : String — el texto; «gbArte» sin documento
+' ============================================
+Public Function TextoTitulo() As String
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sTexto As String
+
+  ' --- 2. SIN DOCUMENTO ---
+  If Not HayDocumento() Then Return "gbArte"
+
+  ' --- 3. ORIGINAL (Y PÁGINA), SALIDA, DESTINO, Y UNA MARCA DE CAMBIOS ---
+  sTexto = File.Name($sOriginal)
+  If $bEsPdf Then sTexto &= " (página " & CStr($iPaginaPdf) & ")"
+  If $sSalida <> "" Then
+    sTexto &= " → " & File.Name($sSalida)
+  Else
+    sTexto &= " → (sin guardar)"
+  Endif
+  sTexto &= " · " & m_Destinos.Nombre($sDestino)
+  If $bCambios Then sTexto = "* " & sTexto
+
+  Return sTexto & " — gbArte"
+
+End
+
+' ============================================
+' Función   : ConfirmarDescartarCambios
+' Propósito : El guard de SC-06: lo llama FMain al principio de cada acción
+'             que cambia de documento o cierra, antes de cualquier diálogo
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si se puede seguir
+' ============================================
+Public Function ConfirmarDescartarCambios() As Boolean
+
+  If Not $bCambios Then Return True
+
+  Return Message.Warning("Hay cambios sin guardar en" & gb.NewLine & File.Name($sOriginal) & "." &
+    gb.NewLine & gb.NewLine & "Si seguís, se pierden.", "Descartar los cambios", "Cancelar") = 1
+
+End
+
+' ============================================
+' Función   : ResetearEstado
+' Propósito : Deja el documento cerrado. El destino se conserva: es la
+'             elección del combo, no del documento
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub ResetearEstado()
+
+  $sOriginal = ""
+  $sFuente = ""
+  $bEsPdf = False
+  $iPaginaPdf = 0
+  $iPppPdf = 0
+  $cOriginal = Null
+  $sSalida = ""
+  $sDestinoSalida = ""
+  $hImagen = Null
+  $aRegistro = New String[]
+  $iRegistroBase = 0
+  $iPpp = 0
+  $iVersion = 0
+  $iVersionTrabajo = 0
+  $bCambios = False
+  $aPilaImagen = New Image[]
+  $aPilaRegistro = New Integer[]
+  $aPilaPpp = New Integer[]
+
+End
+
+' ============================================
+' Función   : FijarDestinoInicial
+' Propósito : El destino al arrancar, sin documento: lo fija FMain al llenar
+'             el combo. Con un documento abierto se usa CambiarDestino
+' Parámetros: sId As String — el id
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub FijarDestinoInicial(sId As String)
+
+  $sDestino = sId
+
+End
+
+' ============================================
+' Función   : Abrir
+' Propósito : Abre una imagen (JPG o PNG) como documento: vacía la carpeta de
+'             trabajo, corre abrir.sh y carga la copia de trabajo. Si la
+'             imagen pasaba el tope de Qt, la reducción queda en el registro
+'             y se avisa con las medidas y los ppp resultantes (AR-01)
+' Parámetros: sRuta As String — el archivo elegido
+' Retorna   : Boolean — True si quedó abierto. Si falla después de vaciar la
+'             carpeta, el documento anterior queda cerrado
+' ============================================
+Public Function Abrir(sRuta As String) As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sExtension As String
+
+  ' --- 2. VALIDACIÓN: LA EXTENSIÓN SE MIRA EN MINÚSCULA SOLO PARA DECIDIR;
+  '        EL NOMBRE NO SE TOCA (RC-GM-19) ---
+  If Not Exist(sRuta) Then
+    Message.Error("No existe el archivo:" & gb.NewLine & sRuta)
+    Return False
+  Endif
+  sExtension = LCase(File.Ext(sRuta))
+  If sExtension <> "jpg" And sExtension <> "jpeg" And sExtension <> "png" Then
+    Message.Error("gbArte abre imágenes JPG y PNG, y páginas de PDF." & gb.NewLine & gb.NewLine & File.Name(sRuta))
+    Return False
+  Endif
+
+  ' --- 3. DOCUMENTO NUEVO: LA CARPETA DE TRABAJO SE VACÍA ---
+  ResetearEstado()
+  If Not m_InicioCierre.VaciarTrabajo() Then Return False
+
+  ' --- 4. PREPARAR Y CARGAR ---
+  If Not PrepararYCargar(sRuta) Then
+    ResetearEstado()
+    Return False
+  Endif
+
+  $sOriginal = sRuta
+  Return True
+
+End
+
+' ============================================
+' Función   : AbrirPdf
+' Propósito : Abre una página de un PDF: la rasteriza para el destino actual
+'             (AR-05) y la página entra por abrir.sh como un original más
+' Parámetros: sRuta As String — el PDF
+'             iPagina As Integer — la página, desde 1
+'             iPpp As Integer — la resolución de rasterizado
+' Retorna   : Boolean — True si quedó abierta
+' ============================================
+Public Function AbrirPdf(sRuta As String, iPagina As Integer, iPpp As Integer) As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sPagina As String
+
+  ' --- 2. VALIDACIÓN ---
+  If Not Exist(sRuta) Then
+    Message.Error("No existe el archivo:" & gb.NewLine & sRuta)
+    Return False
+  Endif
+  If m_Destinos.Indice($sDestino) < 0 Then
+    Message.Error("Elegí un destino antes de abrir un PDF: la página se prepara para él.")
+    Return False
+  Endif
+  If Not m_InicioCierre.PerfilesCompletos() Then
+    Message.Warning("Para abrir un PDF hacen falta los perfiles de color, y faltan." & gb.NewLine &
+      "Ver el aviso del arranque.")
+    Return False
+  Endif
+
+  ' --- 3. DOCUMENTO NUEVO: LA CARPETA DE TRABAJO SE VACÍA ---
+  ResetearEstado()
+  If Not m_InicioCierre.VaciarTrabajo() Then Return False
+
+  ' --- 4. RASTERIZAR PARA EL DESTINO, PREPARAR Y CARGAR ---
+  sPagina = Rasterizar(sRuta, iPagina, iPpp, $sDestino)
+  If sPagina = "" Then
+    ResetearEstado()
+    Return False
+  Endif
+  If Not PrepararYCargar(sPagina) Then
+    ResetearEstado()
+    Return False
+  Endif
+
+  $sOriginal = sRuta
+  $bEsPdf = True
+  $iPaginaPdf = iPagina
+  $iPppPdf = iPpp
+  Return True
+
+End
+
+' ============================================
+' Función   : Rasterizar
+' Propósito : Corre rasterizar_pdf.sh para un destino. El archivo lleva el id
+'             del destino en el nombre: al cambiar de destino se rasteriza a
+'             otro y el anterior se borra recién cuando el nuevo está
+' Parámetros: sPdf As String — el PDF
+'             iPagina As Integer — la página
+'             iPpp As Integer — la resolución
+'             sIdDestino As String — el destino
+' Retorna   : String — la ruta de la página rasterizada; "" si falló
+' ============================================
+Private Function Rasterizar(sPdf As String, iPagina As Integer, iPpp As Integer, sIdDestino As String) As String
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sSalidaPagina As String
+  Dim iResultado As Integer
+
+  ' --- 2. TIFF EN CMYK Y GRIS (ES EL CMYK DEL PAPEL), PNG EN RGB ---
+  ' ES UN ARCHIVO INTERNO: EL USUARIO NO LO VE NI LO GUARDA (AR-01)
+  If m_Destinos.Tipo(sIdDestino) = "rgb" Then
+    sSalidaPagina = m_InicioCierre.RutaTrabajo() &/ "pagina-" & sIdDestino & ".png"
+  Else
+    sSalidaPagina = m_InicioCierre.RutaTrabajo() &/ "pagina-" & sIdDestino & ".tif"
+  Endif
+
+  ' --- 3. LANZAR ---
+  iResultado = m_Lanzadora.EjecutarScript("rasterizar_pdf.sh",
+    [sPdf, CStr(iPagina), CStr(iPpp), sIdDestino, sSalidaPagina],
+    PLAZO_ABRIR, "Preparando la página " & CStr(iPagina) & " para " & m_Destinos.Nombre(sIdDestino))
+  If Not m_Lanzadora.InformarResultado(iResultado, "La página del PDF") Then Return ""
+
+  Return sSalidaPagina
+
+End
+
+' ============================================
+' Función   : PrepararYCargar
+' Propósito : Corre abrir.sh sobre la fuente, lee original.txt y carga la
+'             copia de trabajo en memoria. Lo común de Abrir y AbrirPdf
+' Parámetros: sFuente As String — lo que leen los scripts como original
+' Retorna   : Boolean — True si quedó cargado
+' ============================================
+Private Function PrepararYCargar(sFuente As String) As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iResultado As Integer
+  Dim hImagen As Image
+  Dim iAncho As Integer
+  Dim iAlto As Integer
+  Dim iTrabajoAncho As Integer
+  Dim iTrabajoAlto As Integer
+  Dim iPppOriginal As Integer
+
+  ' --- 2. abrir.sh: LA COPIA DE TRABAJO Y LOS DATOS DEL ORIGINAL ---
+  iResultado = m_Lanzadora.EjecutarScript("abrir.sh", [sFuente, m_InicioCierre.RutaTrabajo()],
+    PLAZO_ABRIR, "Abriendo " & File.Name(sFuente))
+  If Not m_Lanzadora.InformarResultado(iResultado, "La imagen") Then Return False
+
+  ' --- 3. LOS DATOS (abrir.sh LOS ESCRIBE CON mv: SI ESTÁN, ESTÁN COMPLETOS) ---
+  If Not LeerDatosOriginal() Then Return False
+
+  ' --- 4. LA COPIA DE TRABAJO EN MEMORIA: YA ES sRGB DE 8 BITS Y ENTRA EN EL
+  '        TOPE DE Qt, ASÍ QUE gb.image LA LEE BIEN (AR-02) ---
+  Try hImagen = Image.Load(RutaTrabajoPng())
+  If Error Then
+    Message.Error("No se pudo cargar la copia de trabajo:" & gb.NewLine & RutaTrabajoPng() &
+      gb.NewLine & gb.NewLine & Error.Text)
+    Return False
+  Endif
+
+  ' --- 5. ESTADO DEL DOCUMENTO NUEVO ---
+  $sFuente = sFuente
+  $hImagen = hImagen
+  $iVersion = 1
+  $iVersionTrabajo = 1
+  $bCambios = False
+
+  ' --- 6. LA REDUCCIÓN POR EL TOPE QUEDA EN EL REGISTRO Y NO SE DESHACE ---
+  ' MISMO TAMAÑO IMPRESO: LOS ppp BAJAN EN LA MISMA PROPORCIÓN. HAY QUE
+  ' DECLARARLOS: CON 0, comun.sh PONDRÍA LOS DEL ORIGINAL SIN REDUCIR
+  If DatoOriginal("reduccion") = "si" Then
+    Try iAncho = CInt(DatoOriginal("ancho"))
+    Try iAlto = CInt(DatoOriginal("alto"))
+    Try iTrabajoAncho = CInt(DatoOriginal("trabajo_ancho"))
+    Try iTrabajoAlto = CInt(DatoOriginal("trabajo_alto"))
+    Try iPppOriginal = CInt(DatoOriginal("ppp"))
+    $aRegistro.Add("tamano " & CStr(iTrabajoAncho) & " " & CStr(iTrabajoAlto))
+    $iRegistroBase = 1
+    If iPppOriginal > 0 And iAncho > 0 Then $iPpp = CInt(Round(iPppOriginal * iTrabajoAncho / iAncho))
+    Message.Info("La imagen mide " & CStr(iAncho) & " × " & CStr(iAlto) & " px y pasa el tope que gbArte puede abrir." &
+      gb.NewLine & gb.NewLine & "Se trabaja con una copia de " & CStr(iTrabajoAncho) & " × " & CStr(iTrabajoAlto) & " px," &
+      gb.NewLine & "y la salida va a tener esas medidas." &
+      IIf($iPpp > 0, gb.NewLine & "A igual tamaño impreso, la resolución baja de " & CStr(iPppOriginal) & " a " & CStr($iPpp) & " ppp.", ""))
+  Endif
+
+  Return True
+
+End
+
+' ============================================
+' Función   : LeerDatosOriginal
+' Propósito : Lee original.txt (clave=valor). El perfil puede traer un «=» en
+'             su descripción: se corta en el primero
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si se leyó
+' ============================================
+Private Function LeerDatosOriginal() As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sContenido As String
+  Dim sLinea As String
+  Dim iIgual As Integer
+  Dim cDatos As New Collection
+
+  ' --- 2. LEER ---
+  Try sContenido = File.Load(m_InicioCierre.RutaTrabajo() &/ ARCHIVO_DATOS)
+  If Error Then
+    Message.Error("No se pudieron leer los datos del original:" & gb.NewLine & Error.Text)
+    Return False
+  Endif
+
+  ' --- 3. clave=valor, CORTANDO EN EL PRIMER «=» ---
+  For Each sLinea In Split(sContenido, "\n")
+    iIgual = InStr(sLinea, "=")
+    If iIgual < 2 Then Continue
+    cDatos[Left(sLinea, iIgual - 1)] = Mid(sLinea, iIgual + 1)
+  Next
+
+  $cOriginal = cDatos
+  Return True
+
+End
+
+' ============================================
+' Función   : CambiarDestino
+' Propósito : Cambia el destino del documento. Es otra conversión: la salida
+'             del destino anterior no se pisa y el próximo «Guardar» pide
+'             nombre (AR-01). Con un PDF, la página se vuelve a rasterizar
+'             para el destino nuevo: convertir el CMYK de un papel al de otro
+'             llevaría el 100 % K a cuatro tintas (AR-05, punto 6). El
+'             registro sigue valiendo: las medidas en píxeles no cambian
+' Parámetros: sId As String — el destino nuevo
+' Retorna   : Boolean — True si quedó cambiado; False deja el anterior
+' ============================================
+Public Function CambiarDestino(sId As String) As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sPagina As String
+  Dim sAnterior As String
+
+  ' --- 2. VALIDACIÓN ---
+  If m_Destinos.Indice(sId) < 0 Then Return False
+  If sId = $sDestino Then Return True
+
+  ' --- 3. SIN DOCUMENTO, SOLO SE ANOTA ---
+  If Not HayDocumento() Then
+    $sDestino = sId
+    Return True
+  Endif
+
+  ' --- 4. UN PDF SE RASTERIZA DE NUEVO; EL ANTERIOR SE BORRA DESPUÉS ---
+  If $bEsPdf Then
+    If Not m_InicioCierre.PerfilesCompletos() Then
+      Message.Warning("Para preparar la página para otro destino hacen falta los perfiles de color, y faltan.")
+      Return False
+    Endif
+    sPagina = Rasterizar($sOriginal, $iPaginaPdf, $iPppPdf, sId)
+    If sPagina = "" Then Return False
+    sAnterior = $sFuente
+    $sFuente = sPagina
+    If sAnterior <> sPagina Then Try Kill sAnterior
+  Endif
+
+  ' --- 5. OTRA CONVERSIÓN: OTRA SALIDA Y OTRA VERSIÓN (EL CRUDO DEL
+  '        CUENTAGOTAS DEJA DE VALER) ---
+  $sDestino = sId
+  If $sDestinoSalida <> sId Then $sSalida = ""
+  Inc $iVersion
+
+  Return True
+
+End
+
+' ============================================
+' Función   : Registrar
+' Propósito : Acepta el resultado de una operación: apila el estado anterior
+'             para deshacer, guarda la imagen nueva, anota la operación y
+'             sube la versión. Es el único camino por el que cambia la imagen
+' Parámetros: sLinea As String — la línea del registro («rotar 90»,
+'               «tono balance»...)
+'             hNueva As Image — la imagen resultante
+'             iPppNuevo As Integer — los ppp después de la operación; -1 si
+'               no cambian (solo los cambia el tamaño)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Registrar(sLinea As String, hNueva As Image, Optional iPppNuevo As Integer = -1)
+
+  ' --- 1. EL ESTADO ANTERIOR, PARA DESHACER ---
+  $aPilaImagen.Add($hImagen)
+  $aPilaRegistro.Add($aRegistro.Count)
+  $aPilaPpp.Add($iPpp)
+
+  ' --- 2. EL ESTADO NUEVO ---
+  $hImagen = hNueva
+  $aRegistro.Add(sLinea)
+  If iPppNuevo >= 0 Then $iPpp = iPppNuevo
+  Inc $iVersion
+  $bCambios = True
+
+End
+
+' ============================================
+' Función   : Deshacer
+' Propósito : Vuelve al estado anterior a la última operación: imagen,
+'             registro y ppp. La reducción del tope no se deshace
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si había algo que deshacer
+' ============================================
+Public Function Deshacer() As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iLineas As Integer
+
+  ' --- 2. PILA VACÍA ---
+  If $aPilaImagen.Count = 0 Then Return False
+
+  ' --- 3. RESTAURAR LOS TRES JUNTOS ---
+  $hImagen = $aPilaImagen.Pop()
+  iLineas = $aPilaRegistro.Pop()
+  $iPpp = $aPilaPpp.Pop()
+  While $aRegistro.Count > iLineas
+    $aRegistro.Remove($aRegistro.Max)
+  Wend
+
+  ' --- 4. OTRA VERSIÓN. CON LA PILA VACÍA NO QUEDAN CAMBIOS ---
+  Inc $iVersion
+  $bCambios = ($aRegistro.Count > $iRegistroBase)
+
+  Return True
+
+End
+
+' ============================================
+' Función   : PrepararParaEngine
+' Propósito : Deja en la carpeta de trabajo lo que leen exportar.sh y
+'             medir.sh: el registro siempre y, si hay operaciones de tono,
+'             la copia de trabajo de la versión actual. Image.Save escribe
+'             96 ppp y alfa (AR-02): no importa, comun.sh declara los ppp y
+'             aplana la transparencia que no va
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si quedó todo escrito
+' ============================================
+Public Function PrepararParaEngine() As Boolean
+
+  ' --- 1. EL REGISTRO, UNA LÍNEA POR OPERACIÓN ---
+  Try File.Save(RutaRegistro(), $aRegistro.Join("\n") & IIf($aRegistro.Count > 0, "\n", ""))
+  If Error Then
+    Message.Error("No se pudo escribir el registro de operaciones:" & gb.NewLine & Error.Text)
+    Return False
+  Endif
+
+  ' --- 2. LA COPIA DE TRABAJO, SOLO SI LA USA LA SALIDA Y CAMBIÓ ---
+  If TieneTono() And $iVersionTrabajo <> $iVersion Then
+    Try $hImagen.Save(RutaTrabajoPng())
+    If Error Then
+      Message.Error("No se pudo escribir la copia de trabajo:" & gb.NewLine & Error.Text)
+      Return False
+    Endif
+    $iVersionTrabajo = $iVersion
+  Endif
+
+  Return True
+
+End
+
+' ============================================
+' Función   : MotivoNoGuardable
+' Propósito : Lo que impide guardar en una ruta, antes de lanzar el script:
+'             la regla de nombres, el formato del destino, el original
+' Parámetros: sSalida As String — la ruta elegida
+' Retorna   : String — el motivo; "" si se puede guardar ahí
+' ============================================
+Public Function MotivoNoGuardable(sSalida As String) As String
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sExtension As String
+
+  ' --- 2. LA REGLA DE NOMBRES, SOBRE EL NOMBRE TAL CUAL (RC-GM-19) ---
+  If Not m_Nombres.EsNombreValido(File.BaseName(sSalida)) Then Return m_Nombres.MotivoNombreInvalido(File.BaseName(sSalida))
+
+  ' --- 3. EL FORMATO: EL QUE ADMITE EL DESTINO, Y PNG SOLO CON TRANSPARENCIA ---
+  sExtension = File.Ext(sSalida)
+  If Not m_Destinos.Extensiones($sDestino).Exist(sExtension) Then
+    Return "Para «" & m_Destinos.Nombre($sDestino) & "» la salida es " & m_Destinos.Extensiones($sDestino).Join(" o ") &
+      " (en minúscula), no «" & sExtension & "»."
+  Endif
+  If sExtension = "png" And DatoOriginal("alfa") <> "si" Then
+    Return "PNG es solo para imágenes con transparencia, y esta no tiene. Guardala como jpg."
+  Endif
+
+  ' --- 4. EL ORIGINAL NO SE SOBRESCRIBE (exportar.sh TAMBIÉN LO CONTROLA) ---
+  If sSalida = $sOriginal Or sSalida = $sFuente Then Return "La salida no puede ser el original."
+
+  ' --- 5. LA CARPETA TIENE QUE EXISTIR ---
+  If Not IsDir(File.Dir(sSalida)) Then Return "No existe la carpeta:" & gb.NewLine & File.Dir(sSalida)
+
+  Return ""
+
+End
+
+' ============================================
+' Función   : Exportar
+' Propósito : Escribe la salida en el destino actual con exportar.sh. La ruta
+'             ya la eligió FMain (el primer «Guardar» o «Guardar como») y ya
+'             confirmó pisar un archivo existente que no es la salida actual
+' Parámetros: sSalida As String — la ruta de la salida
+' Retorna   : Boolean — True si quedó escrita
+' ============================================
+Public Function Exportar(sSalida As String) As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sMotivo As String
+  Dim iResultado As Integer
+
+  ' --- 2. GUARDS ---
+  If Not HayDocumento() Then Return False
+  If Not m_InicioCierre.PerfilesCompletos() Then
+    Message.Warning("Para guardar hacen falta los perfiles de color, y faltan." & gb.NewLine &
+      "Ver el aviso del arranque.")
+    Return False
+  Endif
+  sMotivo = MotivoNoGuardable(sSalida)
+  If sMotivo <> "" Then
+    Message.Warning(sMotivo)
+    Return False
+  Endif
+
+  ' --- 3. REGISTRO Y COPIA DE TRABAJO AL DÍA ---
+  If Not PrepararParaEngine() Then Return False
+
+  ' --- 4. EL SCRIPT. ppp 0 = LOS DEL ORIGINAL (comun.sh) ---
+  iResultado = m_Lanzadora.EjecutarScript("exportar.sh",
+    [$sFuente, RutaTrabajoPng(), RutaRegistro(), $sDestino, sSalida, CStr($iPpp)],
+    PLAZO_EXPORTAR, "Guardando para " & m_Destinos.Nombre($sDestino))
+  If Not m_Lanzadora.InformarResultado(iResultado, "La salida") Then Return False
+
+  ' --- 5. LA SALIDA QUEDA ASOCIADA AL DESTINO: LOS PRÓXIMOS «GUARDAR» LA PISAN ---
+  $sSalida = sSalida
+  $sDestinoSalida = $sDestino
+  $bCambios = False
+
+  Return True
+
+End

@@ -1,0 +1,50 @@
+' Gambas module file
+
+' ==========================================================
+' MÓDULO    : m_Ventana
+' PROPÓSITO : LOS BOTONES DEL MARCO DE VENTANA (SC-20): QUITA MINIMIZAR,
+'             MAXIMIZAR Y, SI NO SE PIDE LO CONTRARIO, CERRAR, POR LA PROPIEDAD
+'             _MOTIF_WM_HINTS DE X11 (GV-50). ES EL DE gbpublisher SIN CAMBIOS.
+'             SE LLAMA DESDE Form_Show, NO DESDE Form_Open: Qt REESCRIBE LOS
+'             HINTS CUANDO RECREA LA VENTANA, Y Show LOS REPONE.
+'             CONTRAPARTIDA OBLIGATORIA: UN FORMULARIO SIN CERRAR NECESITA UNA
+'             SALIDA PROPIA (EN FMain, EL MENÚ; EN LOS DIÁLOGOS, CANCELAR Y ESCAPE).
+'             ALCANCE: X11 (gbArte CORRE CON QT_QPA_PLATFORM=xcb).
+' DEPENDENCIAS: gb.desktop.x11 (X11.SetWindowProperty)
+' ==========================================================
+
+' CONSTANTES MOTIF (VALORES SEGÚN reload_mwm_hints DE MUFFIN). A NIVEL DE
+' MÓDULO PORQUE GAMBAS NO ADMITE Const LOCAL (GV-11)
+Private Const MWM_HINTS_FUNCTIONS As Integer = 1
+Private Const MWM_FUNC_RESIZE As Integer = 2
+Private Const MWM_FUNC_MOVE As Integer = 4
+Private Const MWM_FUNC_CLOSE As Integer = 32
+
+' ============================================
+' Función   : FijarBotones
+' Propósito : Quita minimizar, maximizar y (opcionalmente) cerrar del marco,
+'             conservando título, movimiento y redimensión
+' Parámetros: oVentana As Window — el formulario
+'             bPermitirCerrar As Boolean — True deja el botón de cerrar
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub FijarBotones(oVentana As Window, Optional bPermitirCerrar As Boolean = False)
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iFunciones As Integer
+  Dim aHints As Integer[]
+
+  ' --- 2. VALIDACIÓN: UN FORMULARIO EMBEBIDO NO TIENE MARCO PROPIO ---
+  If Not oVentana Then Return
+  If Not oVentana.TopLevel Then Return
+
+  ' --- 3. LAS FUNCIONES PERMITIDAS: SIN MWM_FUNC_ALL, MUFFIN HABILITA SOLO LAS LISTADAS ---
+  iFunciones = MWM_FUNC_MOVE Or MWM_FUNC_RESIZE
+  If bPermitirCerrar Then iFunciones = iFunciones Or MWM_FUNC_CLOSE
+
+  ' --- 4. LA PROPIEDAD: [FLAGS, FUNCTIONS, DECORATIONS, INPUT_MODE, STATUS] ---
+  ' SIN MWM_HINTS_DECORATIONS EN FLAGS, LA DECORACIÓN (TÍTULO) QUEDA POR DEFECTO
+  aHints = [MWM_HINTS_FUNCTIONS, iFunciones, 0, 0, 0]
+  X11.SetWindowProperty(oVentana.Handle, "_MOTIF_WM_HINTS", "_MOTIF_WM_HINTS", aHints)
+
+End

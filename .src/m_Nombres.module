@@ -1,0 +1,122 @@
+' Gambas module file
+
+' ==========================================================
+' MÓDULO    : m_Nombres
+' PROPÓSITO : LA REGLA DE NOMBRES DE gbArte (AR-01): EL NOMBRE BASE DE UN
+'             ARCHIVO DE SALIDA SOLO LLEVA [0-9a-zA-Z-] Y NO EMPIEZA CON RAYA
+'             (ImageMagick Y Ghostscript LA LEERÍAN COMO UNA OPCIÓN). SE ABRE
+'             CUALQUIER NOMBRE; GUARDAR UNO QUE NO CUMPLE PASA A «GUARDAR COMO».
+'             LA EXTENSIÓN NO ENTRA EN LA REGLA: LA DECIDE EL DESTINO.
+' DEPENDENCIAS: NINGUNA
+' ==========================================================
+
+' ============================================
+' Función   : EsNombreValido
+' Propósito : Dice si un nombre base (sin extensión) cumple la regla.
+'             Se recorre carácter por carácter en ASCII: la regla no admite
+'             ningún carácter multibyte, así que uno de esos ya la rompe
+'             (RC-GM-12 no hace falta: no se corta ni se cuenta texto UTF-8)
+' Parámetros: sBase As String — el nombre sin carpeta ni extensión
+' Retorna   : Boolean — True si cumple
+' ============================================
+Public Function EsNombreValido(sBase As String) As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iPos As Integer
+  Dim sCaracter As String
+
+  ' --- 2. VACÍO O CON RAYA AL PRINCIPIO ---
+  If sBase = "" Then Return False
+  If Left(sBase, 1) = "-" Then Return False
+
+  ' --- 3. CADA CARÁCTER: DÍGITO, LETRA ASCII O RAYA ---
+  For iPos = 1 To Len(sBase)
+    sCaracter = Mid(sBase, iPos, 1)
+    If sCaracter >= "0" And If sCaracter <= "9" Then Continue
+    If sCaracter >= "a" And If sCaracter <= "z" Then Continue
+    If sCaracter >= "A" And If sCaracter <= "Z" Then Continue
+    If sCaracter = "-" Then Continue
+    Return False
+  Next
+
+  Return True
+
+End
+
+' ============================================
+' Función   : MotivoNombreInvalido
+' Propósito : El texto que explica la regla, para los mensajes
+' Parámetros: sBase As String — el nombre que no cumple
+' Retorna   : String — la explicación
+' ============================================
+Public Function MotivoNombreInvalido(sBase As String) As String
+
+  Return "El nombre «" & sBase & "» no sirve para guardar." & gb.NewLine & gb.NewLine &
+    "Solo puede llevar letras sin acento (a-z, A-Z), números y rayas (-)," & gb.NewLine &
+    "y no puede empezar con una raya."
+
+End
+
+' ============================================
+' Función   : Normalizar
+' Propósito : Lleva un nombre cualquiera a uno que cumple la regla, para
+'             proponerlo: los espacios y los caracteres que no van pasan a
+'             raya, las rayas repetidas se juntan y se quitan las de los
+'             extremos. Las vocales acentuadas pierden el acento.
+' Parámetros: sTexto As String — el nombre de partida (sin extensión)
+' Retorna   : String — un nombre válido, o "imagen" si no queda nada
+' ============================================
+Public Function Normalizar(sTexto As String) As String
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sResultado As String
+  Dim sCaracter As String
+  Dim iPos As Integer
+  Dim iAcento As Integer
+  Dim sConAcento As String = "áéíóúüñÁÉÍÓÚÜÑ"
+  Dim sSinAcento As String = "aeiouunAEIOUUN"
+
+  ' --- 2. CARÁCTER POR CARÁCTER (String.*: EL TEXTO DE PARTIDA PUEDE TENER
+  '        CARACTERES MULTIBYTE, RC-GM-12) ---
+  For iPos = 1 To String.Len(sTexto)
+    sCaracter = String.Mid(sTexto, iPos, 1)
+    iAcento = String.InStr(sConAcento, sCaracter)
+    If iAcento > 0 Then sCaracter = String.Mid(sSinAcento, iAcento, 1)
+    If EsNombreValido(sCaracter) Or sCaracter = "-" Then
+      sResultado &= sCaracter
+    Else
+      sResultado &= "-"
+    Endif
+  Next
+
+  ' --- 3. RAYAS REPETIDAS Y DE LOS EXTREMOS ---
+  While InStr(sResultado, "--") > 0
+    sResultado = Replace(sResultado, "--", "-")
+  Wend
+  While Left(sResultado, 1) = "-"
+    sResultado = Mid(sResultado, 2)
+  Wend
+  While Right(sResultado, 1) = "-"
+    sResultado = Left(sResultado, Len(sResultado) - 1)
+  Wend
+
+  If sResultado = "" Then sResultado = "imagen"
+  Return sResultado
+
+End
+
+' ============================================
+' Función   : NombrePropuesto
+' Propósito : El nombre que propone el primer «Guardar» (AR-01):
+'             <original>-<destino>.<extensión>, con la regla aplicada al
+'             nombre del original
+' Parámetros: sOriginal As String — ruta del original abierto
+'             sIdDestino As String — id del destino (ya cumple la regla)
+'             sExtension As String — «jpg» o «png»
+' Retorna   : String — solo el nombre, sin carpeta
+' ============================================
+Public Function NombrePropuesto(sOriginal As String, sIdDestino As String, sExtension As String) As String
+
+  Return Normalizar(File.BaseName(sOriginal)) & "-" & sIdDestino & "." & sExtension
+
+End

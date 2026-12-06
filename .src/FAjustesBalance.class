@@ -1,0 +1,144 @@
+' Gambas class file
+
+' ==========================================================
+' FORMULARIO: FAjustesBalance
+' PROPÓSITO : BRILLO, CONTRASTE Y GAMMA CON VISTA PREVIA EN EL VISOR. EL DE
+'             gbpublisher, CONTRA m_Operaciones: FMain YA LLAMÓ A IniciarBalance
+'             (CON EL AVISO DE TONO) ANTES DE ABRIRLO. CERRAR SIN APLICAR (EL
+'             BOTÓN O LA X) DESCARTA LA VISTA PREVIA.
+' ==========================================================
+
+' DISTINGUE CERRAR APLICANDO DE CERRAR CANCELANDO
+Private $bAplicado As Boolean = False
+
+' ============================================
+' Función   : Form_Show
+' Propósito : Sin los botones del marco (SC-20). La salida es Cancelar o
+'             la tecla Escape
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Show()
+
+  m_Ventana.FijarBotones(Me)
+
+End
+
+' ============================================
+' Función   : Form_Open
+' Propósito : Deja los tres valores en neutro
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Open()
+
+  ' --- 0. ESCAPE = CANCELAR: LA SALIDA PROPIA QUE PIDE SC-20 ---
+  btnCerrar.Cancel = True
+
+  SliderBrillo.Value = 0
+  SliderContraste.Value = 0
+  SliderGamma.Value = 0
+  ActualizarInforme()
+
+End
+
+' ============================================
+' Función   : ActualizarInforme
+' Propósito : Los tres valores en el rótulo
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub ActualizarInforme()
+
+  lblInforme.Text = "Brillo: " & CStr(SliderBrillo.Value) &
+    "  ·  Contraste: " & CStr(SliderContraste.Value) &
+    "  ·  Gamma: " & CStr(SliderGamma.Value)
+
+End
+
+' ============================================
+' Función   : AplicarPreview
+' Propósito : Manda los valores a m_Operaciones, de -100..100 a -1..1
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub AplicarPreview()
+
+  m_Operaciones.PreviewBalance(SliderBrillo.Value / 100, SliderContraste.Value / 100, SliderGamma.Value / 100)
+  ActualizarInforme()
+
+End
+
+' ============================================
+' Función   : SliderBrillo_Change
+' Propósito : Vista previa al mover el brillo
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub SliderBrillo_Change()
+
+  AplicarPreview()
+
+End
+
+' ============================================
+' Función   : SliderContraste_Change
+' Propósito : Vista previa al mover el contraste
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub SliderContraste_Change()
+
+  AplicarPreview()
+
+End
+
+' ============================================
+' Función   : SliderGamma_Change
+' Propósito : Vista previa al mover la gamma
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub SliderGamma_Change()
+
+  AplicarPreview()
+
+End
+
+' ============================================
+' Función   : btnAplicar_Click
+' Propósito : Confirma el balance y cierra sin que Form_Close lo descarte
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnAplicar_Click()
+
+  m_Operaciones.AplicarBalance()
+  $bAplicado = True
+  Me.Close()
+
+End
+
+' ============================================
+' Función   : btnCerrar_Click
+' Propósito : Cierra descartando (Form_Close hace la cancelación)
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnCerrar_Click()
+
+  Me.Close()
+
+End
+
+' ============================================
+' Función   : Form_Close
+' Propósito : Sin aplicar (el botón o la X), descarta la vista previa
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Close()
+
+  If Not $bAplicado Then m_Operaciones.CancelarBalance()
+
+End

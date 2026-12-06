@@ -1,0 +1,816 @@
+' Gambas class file
+
+' ==========================================================
+' FORMULARIO: FMain
+' PROPÓSITO : LA VENTANA DE gbArte (AR-01): MENÚ «ARCHIVO» (ABRIR, GUARDAR,
+'             GUARDAR COMO, DESHACER, SALIR), BARRA DE OPERACIONES CON EL COMBO
+'             DE DESTINO, VISOR Y PANEL DE INFORMACIÓN EN UN Splitter DE REPARTO
+'             FIJO (GV-171), Y CONSOLA ABAJO, DE ALTO FIJO, QUE SE MUESTRA Y SE
+'             OCULTA (Alberto, 06/12/2026).
+'             SALIR TIENE UN SOLO CAMINO, POR EL MENÚ O POR LA X: Form_Close
+'             FRENA EL EVENTO Y LLAMA A Salir, QUE MATA EL bash DE LA CONSOLA Y
+'             TERMINA CON Quit. CON Me.Close SOLO, EL PROGRAMA SEGUÍA VIVO (GV-174).
+'             EL VISOR DIBUJA LA COPIA DE TRABAJO AJUSTADA A LA VENTANA, SIN
+'             AMPLIAR, EN UN DrawingArea PROPIO (COMO FAjustesRecortar DE
+'             gbpublisher): LA ESCALA Y EL DESPLAZAMIENTO LOS CALCULA gbArte, Y
+'             CON ELLOS EL CUENTAGOTAS TRADUCE UN CLIC A UN PÍXEL SIN DEPENDER DE
+'             UNA API DE ImageView QUE NO ESTÁ VERIFICADA. SIN ZOOM: ALBERTO CASI
+'             NO TRABAJA CON LA RESOLUCIÓN VISUAL.
+'             CON UN DESTINO GRIS, EL VISOR MUESTRA LA COPIA DESATURADA (SOLO
+'             PANTALLA); LA CONVERSIÓN REAL ES LA DEL PERFIL (AR-01).
+'             CONTRATO CON m_Lanzadora: TerminalViewConsola, lblMensajes,
+'             MostrarConsola(), BloquearAcciones(). CON m_Operaciones:
+'             RefrescarTodo(), MostrarImagen(). CON m_PanelInfo: gvInfo.
+' ==========================================================
+
+' EL bash DE LA CONSOLA
+Private $hBash As Process
+
+' ALTO DE LA CONSOLA, EN PÍXELES (Alberto, 06/12/2026). FUERA DEL Splitter: ES
+' UN HIJO SIN Expand DEL FORMULARIO, ASÍ QUE CONSERVA EL ALTO, Y AL OCULTARLA EL
+' Splitter OCUPA EL LUGAR
+Private Const ALTO_CONSOLA As Integer = 144
+
+' HAY UN SCRIPT CORRIENDO: BloquearAcciones LO FIJA Y ActualizarHabilitados LO RESPETA
+Private $bBloqueado As Boolean = False
+
+' LLENANDO O DEVOLVIENDO EL COMBO: SU EVENTO NO DEBE ACTUAR (SC-06)
+Private $bAjustandoCombo As Boolean = False
+
+' UNA IMAGEN QUE SE MUESTRA EN LUGAR DE LA DEL DOCUMENTO (LA VISTA PREVIA DEL
+' BALANCE); Null MUESTRA LA DEL DOCUMENTO
+Private $hVistaPrevia As Image
+
+' LA VISTA EN GRIS DE UN DESTINO GRIS, Y LA VERSIÓN DE LA QUE SALIÓ
+Private $hVistaGris As Image
+Private $iVersionVistaGris As Integer = -1
+
+' LA GEOMETRÍA DEL ÚLTIMO DIBUJO: LA USA EL CUENTAGOTAS PARA UBICAR EL PÍXEL
+Private $fEscala As Float
+Private $iVistaX As Integer
+Private $iVistaY As Integer
+
+' ============================================
+' Función   : Form_Show
+' Propósito : Sin los botones del marco (SC-20). La salida es el menú
+'             «Cerrar la aplicación» (Ctrl+Q), que pasa por Salir
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Show()
+
+  m_Ventana.FijarBotones(Me)
+
+End
+
+' ============================================
+' Función   : Form_Open
+' Propósito : Controla lo necesario (si falta, cierra), llena el combo de
+'             destinos, prepara el panel y la consola
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Open()
+
+  ' --- 1. LO QUE gbArte NECESITA PARA ARRANCAR (YA AVISÓ SI FALTA) ---
+  ' Me.Close PASA POR Form_Close, QUE SALE CON Quit
+  If Not m_InicioCierre.ControlarAlArrancar() Then
+    Me.Close()
+    Return
+  Endif
+
+  ' --- 2. DESTINOS, PANEL Y CONSOLA ---
+  LlenarDestinos()
+  m_PanelInfo.Configurar()
+  IniciarConsola()
+
+  ' --- 3. GEOMETRÍA: REPARTO FIJO DEL Splitter Y ALTO FIJO DE LA CONSOLA ---
+  FijarReparto()
+  TerminalViewConsola.H = ALTO_CONSOLA
+
+  ' --- 4. LA CONSOLA EMPIEZA OCULTA: SE MUESTRA CUANDO CORRE UN SCRIPT ---
+  OcultarConsola()
+
+  RefrescarTodo()
+
+End
+
+' ============================================
+' Función   : IniciarConsola
+' Propósito : Arranca el bash de la consola en la carpeta de trabajo, con
+'             fuente y colores explícitos: si se deja la fuente por omisión,
+'             Qt sintetiza el bold y se ve mal (GV-42)
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub IniciarConsola()
+
+  ' --- 1. ASPECTO ---
+  TerminalViewConsola.Font.Name = "DejaVu Sans Mono"
+  TerminalViewConsola.Font.Size = 11
+  TerminalViewConsola.Background = Color.RGB(45, 30, 20)
+  TerminalViewConsola.Foreground = Color.RGB(230, 220, 210)
+
+  ' --- 2. EL bash, COMO EN gbpublisher ---
+  Try $hBash = TerminalViewConsola.Shell("/usr/bin/bash")
+  If Error Then
+    Message.Error("No se pudo iniciar la consola:" & gb.NewLine & Error.Text)
+    Return
+  Endif
+  Wait 0.1
+  TerminalViewConsola.Input("cd " & Shell$(m_InicioCierre.RutaTrabajo()) & "\n")
+  TerminalViewConsola.Input("clear\n")
+
+End
+
+' ============================================
+' Función   : LlenarDestinos
+' Propósito : Carga el combo con los nombres de destinos.conf, en su orden, y
+'             fija el primero como destino inicial
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub LlenarDestinos()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iIndice As Integer
+
+  ' --- 2. LLENAR SIN QUE ACTÚE EL EVENTO ---
+  $bAjustandoCombo = True
+  cmbDestino.Clear()
+  For iIndice = 0 To m_Destinos.Cantidad() - 1
+    cmbDestino.Add(m_Destinos.Nombre(m_Destinos.Id(iIndice)))
+  Next
+  cmbDestino.Index = 0
+  $bAjustandoCombo = False
+
+  m_Documento.FijarDestinoInicial(m_Destinos.Id(0))
+
+End
+
+' ============================================
+' Función   : cmbDestino_Click
+' Propósito : Cambia el destino. Si no se pudo (un PDF que no se rasterizó),
+'             el combo vuelve al destino anterior
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub cmbDestino_Click()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sId As String
+
+  ' --- 2. EL COMBO SE ESTÁ AJUSTANDO DESDE EL CÓDIGO ---
+  If $bAjustandoCombo Then Return
+
+  ' --- 3. CAMBIAR; SI NO SE PUDO, VOLVER ---
+  sId = m_Destinos.Id(cmbDestino.Index)
+  If Not m_Documento.CambiarDestino(sId) Then
+    $bAjustandoCombo = True
+    cmbDestino.Index = m_Destinos.Indice(m_Documento.Destino())
+    $bAjustandoCombo = False
+  Endif
+
+  RefrescarTodo()
+
+End
+
+' ============================================
+' Función   : menuAbrir_Click
+' Propósito : Abre un documento. El guard de cambios sin guardar va antes del
+'             diálogo (SC-06). El filtro del diálogo es cosmético (RC-GM-19):
+'             m_Documento controla la extensión
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub menuAbrir_Click()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sRuta As String
+
+  ' --- 2. GUARD: CAMBIOS SIN GUARDAR ---
+  If Not m_Documento.ConfirmarDescartarCambios() Then Return
+
+  ' --- 3. ELEGIR (Dialog.OpenFile DEVUELVE True AL CANCELAR) ---
+  Dialog.Title = "Abrir"
+  Dialog.Filter = ["*.jpg;*.jpeg;*.png;*.pdf;*.JPG;*.JPEG;*.PNG;*.PDF", "Imágenes y PDF", "*", "Todos los archivos"]
+  If m_Documento.Original() <> "" Then Dialog.Path = File.Dir(m_Documento.Original()) & "/"
+  If Dialog.OpenFile() Then Return
+  sRuta = Dialog.Path
+
+  ' --- 4. UN PDF PASA POR LA ELECCIÓN DE PÁGINA; UNA IMAGEN, DIRECTO ---
+  If LCase(File.Ext(sRuta)) = "pdf" Then
+    AbrirPdf(sRuta)
+  Else
+    m_Documento.Abrir(sRuta)
+  Endif
+
+  RefrescarTodo()
+
+End
+
+' ============================================
+' Función   : AbrirPdf
+' Propósito : La página y la resolución de un PDF. FPaginaPDF (miniaturas con
+'             gb.poppler) llega en el lote siguiente; mientras tanto se piden
+'             con InputBox
+' Parámetros: sRuta As String — el PDF
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub AbrirPdf(sRuta As String)
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sPagina As String
+  Dim sPpp As String
+  Dim iPagina As Integer
+  Dim iPpp As Integer
+
+  ' --- 2. PÁGINA Y RESOLUCIÓN (PROVISORIO HASTA FPaginaPDF) ---
+  sPagina = InputBox("Página de " & File.Name(sRuta) & ":", "Abrir un PDF", "1")
+  If sPagina = "" Then Return
+  sPpp = InputBox("Resolución en ppp:", "Abrir un PDF", "300")
+  If sPpp = "" Then Return
+  Try iPagina = CInt(sPagina)
+  If Error Then iPagina = 0
+  Try iPpp = CInt(sPpp)
+  If Error Then iPpp = 0
+  If iPagina < 1 Or iPpp < 1 Then
+    Message.Warning("La página y la resolución tienen que ser números mayores que cero.")
+    Return
+  Endif
+
+  m_Documento.AbrirPdf(sRuta, iPagina, iPpp)
+
+End
+
+' ============================================
+' Función   : menuGuardar_Click
+' Propósito : El primer «Guardar» de un destino pide nombre; los siguientes
+'             pisan esa misma salida sin preguntar (AR-01)
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub menuGuardar_Click()
+
+  ' --- 1. GUARD ---
+  If Not m_Documento.HayDocumento() Then Return
+
+  ' --- 2. SIN SALIDA PARA ESTE DESTINO: COMO «GUARDAR COMO» ---
+  If m_Documento.Salida() = "" Then
+    GuardarComo()
+  Else
+    m_Documento.Exportar(m_Documento.Salida())
+  Endif
+
+  RefrescarTodo()
+
+End
+
+' ============================================
+' Función   : menuGuardarComo_Click
+' Propósito : Guarda con otro nombre
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub menuGuardarComo_Click()
+
+  If Not m_Documento.HayDocumento() Then Return
+  GuardarComo()
+  RefrescarTodo()
+
+End
+
+' ============================================
+' Función   : GuardarComo
+' Propósito : Pide la ruta de la salida, proponiendo <original>-<destino>.<ext>
+'             en la carpeta del original, y exporta. Un nombre que no cumple la
+'             regla o un formato que el destino no admite se informan y se
+'             vuelve a preguntar. Pisar un archivo que no es la salida actual
+'             se confirma
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub GuardarComo()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sExtension As String
+  Dim sRuta As String
+  Dim sMotivo As String
+  Dim sDestino As String
+
+  ' --- 2. LA PROPUESTA: PNG SOLO SI EL DESTINO ES RGB Y HAY TRANSPARENCIA ---
+  sDestino = m_Documento.Destino()
+  sExtension = "jpg"
+  If m_Destinos.Tipo(sDestino) = "rgb" And m_Documento.DatoOriginal("alfa") = "si" Then sExtension = "png"
+  If m_Documento.Salida() <> "" Then
+    sRuta = m_Documento.Salida()
+  Else
+    sRuta = File.Dir(m_Documento.Original()) &/ m_Nombres.NombrePropuesto(m_Documento.Original(), sDestino, sExtension)
+  Endif
+
+  ' --- 3. PREGUNTAR HASTA TENER UNA RUTA VÁLIDA O UNA CANCELACIÓN ---
+  Do
+    Dialog.Title = "Guardar para " & m_Destinos.Nombre(sDestino)
+    Dialog.Filter = ["*." & m_Destinos.Extensiones(sDestino).Join(";*."), m_Destinos.Nombre(sDestino)]
+    Dialog.Path = sRuta
+    ' Dialog.SaveFile DEVUELVE True AL CANCELAR
+    If Dialog.SaveFile() Then Return
+    sRuta = Dialog.Path
+
+    ' LA REGLA Y EL FORMATO SE CONTROLAN ACÁ, NO EN EL FILTRO (RC-GM-19)
+    sMotivo = m_Documento.MotivoNoGuardable(sRuta)
+    If sMotivo <> "" Then
+      Message.Warning(sMotivo)
+      Continue
+    Endif
+
+    ' PISAR UN ARCHIVO QUE NO ES LA SALIDA ACTUAL SE CONFIRMA
+    If Exist(sRuta) And sRuta <> m_Documento.Salida() Then
+      If Message.Warning("Ya existe:" & gb.NewLine & sRuta & gb.NewLine & gb.NewLine & "¿Reemplazarlo?",
+          "Reemplazar", "Elegir otro nombre") <> 1 Then Continue
+      Endif
+      Break
+    Loop
+
+    ' --- 4. EXPORTAR ---
+    m_Documento.Exportar(sRuta)
+
+End
+
+' ============================================
+' Función   : menuDeshacer_Click
+' Propósito : Deshace la última operación
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub menuDeshacer_Click()
+
+  If m_Documento.Deshacer() Then RefrescarTodo()
+
+End
+
+' ============================================
+' Función   : btnRotarIzquierda_Click
+' Propósito : Gira 90° a la izquierda
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnRotarIzquierda_Click()
+
+  m_Operaciones.RotarIzquierda()
+
+End
+
+' ============================================
+' Función   : btnRotarDerecha_Click
+' Propósito : Gira 90° a la derecha
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnRotarDerecha_Click()
+
+  m_Operaciones.RotarDerecha()
+
+End
+
+' ============================================
+' Función   : btnRecortar_Click
+' Propósito : Abre el diálogo de recorte
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnRecortar_Click()
+
+  If Not m_Documento.HayDocumento() Then Return
+  FAjustesRecortar.ShowModal()
+
+End
+
+' ============================================
+' Función   : btnTamanio_Click
+' Propósito : Abre el diálogo de tamaño
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnTamanio_Click()
+
+  If Not m_Documento.HayDocumento() Then Return
+  FAjustesTamanio.ShowModal()
+
+End
+
+' ============================================
+' Función   : btnBalance_Click
+' Propósito : Abre el diálogo de balance. El aviso de tono va antes de abrirlo
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnBalance_Click()
+
+  If Not m_Operaciones.IniciarBalance() Then Return
+  FAjustesBalance.ShowModal()
+
+End
+
+' ============================================
+' Función   : btnNormalizar_Click
+' Propósito : Normaliza
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnNormalizar_Click()
+
+  m_Operaciones.Normalizar()
+
+End
+
+' ============================================
+' Función   : btnEnfocar_Click
+' Propósito : Enfoca
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnEnfocar_Click()
+
+  m_Operaciones.Enfocar()
+
+End
+
+' ============================================
+' Función   : btnMotas_Click
+' Propósito : Quita motas
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnMotas_Click()
+
+  m_Operaciones.QuitarMotas()
+
+End
+
+' ============================================
+' Función   : btnConsola_Click
+' Propósito : Muestra u oculta la consola
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnConsola_Click()
+
+  If btnConsola.Value Then
+    MostrarConsola()
+  Else
+    OcultarConsola()
+  Endif
+
+End
+
+' ============================================
+' Función   : MostrarConsola
+' Propósito : Muestra la consola (contrato con m_Lanzadora)
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub MostrarConsola()
+
+  TerminalViewConsola.Visible = True
+  btnConsola.Value = True
+
+End
+
+' ============================================
+' Función   : OcultarConsola
+' Propósito : Oculta la consola. Ocultar no es apagar: el bash sigue vivo
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub OcultarConsola()
+
+  TerminalViewConsola.Visible = False
+  btnConsola.Value = False
+
+End
+
+' ============================================
+' Función   : BloquearAcciones
+' Propósito : Apaga o prende lo que puede lanzar otro script mientras uno
+'             corre (contrato con m_Lanzadora). Solo la barra: no es ancestro
+'             de la consola, que tiene que seguir recibiendo teclado (GV-42)
+' Parámetros: bBloquear As Boolean — True apaga
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub BloquearAcciones(bBloquear As Boolean)
+
+  $bBloqueado = bBloquear
+  ActualizarHabilitados()
+
+End
+
+' ============================================
+' Función   : ActualizarHabilitados
+' Propósito : Prende lo que se puede usar: con un script corriendo, nada de
+'             lo que lanza otro (la barra y Abrir, Guardar, Guardar como,
+'             Deshacer); sin documento, solo Abrir. «Cerrar la aplicación»
+'             queda siempre: Salir controla el script en curso
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub ActualizarHabilitados()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim bLibre As Boolean
+  Dim bHay As Boolean
+  Dim bDeshacer As Boolean
+
+  ' --- 2. HAY DOCUMENTO Y NO HAY SCRIPT CORRIENDO. CADA CONDICIÓN POR SEPARADO:
+  '        Not NO SE ENCADENA CON OTRO OPERADOR (GV-12) ---
+  bLibre = Not $bBloqueado
+  bHay = m_Documento.HayDocumento()
+  bDeshacer = m_Documento.PuedeDeshacer()
+  If Not bLibre Then
+    bHay = False
+    bDeshacer = False
+  Endif
+
+  ' --- 3. MENÚ ---
+  menuAbrir.Enabled = bLibre
+  menuGuardar.Enabled = bHay
+  menuGuardarComo.Enabled = bHay
+  menuDeshacer.Enabled = bDeshacer
+
+  ' --- 4. BARRA. EL COMBO TAMBIÉN: CON UN PDF, CAMBIAR DE DESTINO LANZA UN SCRIPT ---
+  hbxBarra.Enabled = bLibre
+  btnRotarIzquierda.Enabled = bHay
+  btnRotarDerecha.Enabled = bHay
+  btnRecortar.Enabled = bHay
+  btnTamanio.Enabled = bHay
+  btnBalance.Enabled = bHay
+  btnNormalizar.Enabled = bHay
+  btnEnfocar.Enabled = bHay
+  btnMotas.Enabled = bHay
+
+End
+
+' ============================================
+' Función   : MostrarImagen
+' Propósito : Muestra una imagen en lugar de la del documento (la vista
+'             previa del balance); Null vuelve a la del documento
+' Parámetros: hImagen As Image — la imagen, o Null
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub MostrarImagen(hImagen As Image)
+
+  $hVistaPrevia = hImagen
+  dwVisor.Refresh()
+
+End
+
+' ============================================
+' Función   : RefrescarTodo
+' Propósito : Pone la ventana al día con el documento: título, botones,
+'             visor y panel
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub RefrescarTodo()
+
+  ' --- 1. TÍTULO (ORIGINAL → SALIDA · DESTINO) ---
+  Me.Title = m_Documento.TextoTitulo()
+
+  ' --- 2. MENÚ Y BOTONES ---
+  ActualizarHabilitados()
+
+  ' --- 3. VISOR Y PANEL ---
+  dwVisor.Refresh()
+  m_PanelInfo.Mostrar()
+
+End
+
+' ============================================
+' Función   : ImagenAMostrar
+' Propósito : Lo que dibuja el visor: la vista previa si la hay; si no, la
+'             del documento, desaturada si el destino es gris. La vista gris se
+'             recalcula solo cuando cambia la versión del documento
+' Parámetros: (ninguno)
+' Retorna   : Image — la imagen; Null sin documento
+' ============================================
+Private Function ImagenAMostrar() As Image
+
+  ' --- 1. VISTA PREVIA ---
+  If $hVistaPrevia <> Null Then Return $hVistaPrevia
+
+  ' --- 2. SIN DOCUMENTO ---
+  If Not m_Documento.HayDocumento() Then Return Null
+
+  ' --- 3. DESTINO GRIS: COPIA DESATURADA, SOLO PARA LA PANTALLA ---
+  If m_Destinos.Tipo(m_Documento.Destino()) = "gris" Then
+    If $iVersionVistaGris <> m_Documento.Version() Then
+      Try $hVistaGris = m_Documento.Imagen().Copy()
+      If Not Error Then Try $hVistaGris.Desaturate()
+      If Error Then $hVistaGris = m_Documento.Imagen()
+      $iVersionVistaGris = m_Documento.Version()
+    Endif
+    Return $hVistaGris
+  Endif
+
+  Return m_Documento.Imagen()
+
+End
+
+' ============================================
+' Función   : dwVisor_Draw
+' Propósito : Dibuja la imagen ajustada a la ventana y centrada, sin ampliar,
+'             y guarda la geometría para el cuentagotas
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub dwVisor_Draw()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim hImagen As Image
+  Dim iAncho As Integer
+  Dim iAlto As Integer
+
+  ' --- 2. SIN IMAGEN, NADA ---
+  hImagen = ImagenAMostrar()
+  If hImagen = Null Then Return
+
+  ' --- 3. ESCALA QUE HACE ENTRAR LA IMAGEN ENTERA, CON TOPE EN 1 ---
+  $fEscala = Min(dwVisor.W / hImagen.W, dwVisor.H / hImagen.H)
+  If $fEscala > 1 Then $fEscala = 1
+  iAncho = Round(hImagen.W * $fEscala)
+  iAlto = Round(hImagen.H * $fEscala)
+  $iVistaX = (dwVisor.W - iAncho) \ 2
+  $iVistaY = (dwVisor.H - iAlto) \ 2
+
+  ' --- 4. DIBUJAR ---
+  Try Paint.DrawImage(hImagen, $iVistaX, $iVistaY, iAncho, iAlto)
+
+End
+
+' ============================================
+' Función   : PixelEnVista
+' Propósito : Traduce un punto del visor a un píxel de la copia de trabajo,
+'             con la geometría del último dibujo. Para el cuentagotas
+' Parámetros: iX As Integer — x en el visor
+'             iY As Integer — y en el visor
+' Retorna   : Integer[] — [x, y] en la imagen; Null si el punto cae fuera
+' ============================================
+Public Function PixelEnVista(iX As Integer, iY As Integer) As Integer[]
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iPx As Integer
+  Dim iPy As Integer
+
+  ' --- 2. GUARDS ---
+  If Not m_Documento.HayDocumento() Then Return Null
+  If $fEscala <= 0 Then Return Null
+
+  ' --- 3. DESCONTAR EL CENTRADO Y DIVIDIR POR LA ESCALA ---
+  iPx = Int((iX - $iVistaX) / $fEscala)
+  iPy = Int((iY - $iVistaY) / $fEscala)
+  If iPx < 0 Or iPy < 0 Then Return Null
+  If iPx >= m_Documento.Imagen().W Or iPy >= m_Documento.Imagen().H Then Return Null
+
+  Return [iPx, iPy]
+
+End
+
+' ============================================
+' Función   : menuSalir_Click
+' Propósito : «Cerrar la aplicación»: pasa por Form_Close, el mismo camino que la X
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub menuSalir_Click()
+
+  Me.Close()
+
+End
+
+' ============================================
+' Función   : Form_Close
+' Propósito : El cierre de la ventana, por el menú o por la X: frena el
+'             evento y deja la decisión a Salir (SC-84, GV-174)
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Close()
+
+  Stop Event
+  Salir()
+
+End
+
+' ============================================
+' Función   : Salir
+' Propósito : El único camino de salida. No sale con un script en curso ni
+'             con cambios sin guardar que no se quieran descartar (SC-06).
+'             Mata el bash de la consola y termina con Quit: mientras el bash
+'             vive, gbx no termina aunque la ventana se cierre (GV-174)
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub Salir()
+
+  ' --- 1. UN SCRIPT CORRIENDO: SE ESPERA ---
+  If m_Lanzadora.HayScriptEnCurso() Then
+    Message.Warning("Hay un trabajo en curso. Esperá a que termine para cerrar.")
+    Return
+  Endif
+
+  ' --- 2. CAMBIOS SIN GUARDAR ---
+  If Not m_Documento.ConfirmarDescartarCambios() Then Return
+
+  ' --- 3. EL bash DE LA CONSOLA Y EL PROGRAMA ---
+  DetenerBashEnCurso()
+  Quit
+
+End
+
+' ============================================
+' Función   : DetenerBashEnCurso
+' Propósito : Mata el bash de la consola y espera a que muera. Es el de
+'             gbpublisher (FMain.DetenerBashEnCurso, el que cita GV-174): un
+'             solo Kill seguido de Quit dejaba el programa colgado al salir en
+'             Mint (Gambas 3.22, Qt 6; Alberto, 06/12/2026). Kill se repite con
+'             Wait entre intentos: Wait deja correr el bucle de eventos y así
+'             State se actualiza (GV-17). Try: el proceso puede morir entre la
+'             comprobación y el Kill
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub DetenerBashEnCurso()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iIntentos As Integer
+
+  ' --- 2. ¿HAY UN bash VIVO? ---
+  If $hBash = Null Then Return
+  If Not Object.IsValid($hBash) Then
+    $hBash = Null
+    Return
+  Endif
+  If $hBash.State <> Process.Running Then
+    $hBash = Null
+    Return
+  Endif
+
+  ' --- 3. MATAR Y ESPERAR, HASTA 20 VECES (UN SEGUNDO) ---
+  While $hBash.State = Process.Running
+    If iIntentos >= 20 Then Break
+    Try $hBash.Kill()
+    Wait 0.05
+    Inc iIntentos
+  Wend
+
+  ' --- 4. SI SIGUE VIVO, SE AVISA: NO HAY SEÑAL MÁS FUERTE QUE Kill ---
+  If $hBash.State = Process.Running Then
+    Message.Warning("No se pudo detener el proceso de la consola." & gb.NewLine &
+      "Si gbArte no se cierra, terminalo desde el sistema.")
+  Endif
+
+  $hBash = Null
+
+End
+
+' ============================================
+' Función   : menuAcercaDeGbArte_Click
+' Propósito : Versión, licencia y repositorio, y de dónde lee los perfiles
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub menuAcercaDeGbArte_Click()
+
+  Message.Info("gbArte " & Application.Version & gb.NewLine & gb.NewLine &
+    "Imágenes de tapas y folletos de libros: CMYK y gris para imprenta (FOGRA) y RGB para pantalla." & gb.NewLine & gb.NewLine &
+    "Licencia GPL-3.0" & gb.NewLine & "github.com/albertomoyano/gbArte" & gb.NewLine & gb.NewLine &
+    "Perfiles de color: " & m_InicioCierre.RutaPerfiles())
+
+End
+
+' ============================================
+' Función   : FijarReparto
+' Propósito : El reparto entre visor y panel
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub FijarReparto()
+
+  ' VISOR 5, PANEL 2 (EL QUE ELIGIÓ ALBERTO EN EL IDE)
+  spTrabajo.Layout = [5, 2]
+
+End
+
+' ============================================
+' Función   : spTrabajo_Resize
+' Propósito : Mantiene fijo el reparto: el Splitter dispara Resize mientras se
+'             arrastra el separador, y volver a poner el Layout lo deja en su
+'             lugar (GV-171, como gbpublisher y gbWeb)
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub spTrabajo_Resize()
+
+  FijarReparto()
+
+End
