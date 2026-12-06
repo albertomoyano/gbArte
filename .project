@@ -41,5 +41,5 @@ PackageName=gbarte-0.0.1
 RuntimeVersion="3.22"
 Packager=1
 Systems=ubuntu
-ExtraDependencies=*:"imagemagick\t\t\nghostscript\t\t\npython3-pil\t\t\nunzip\t\t"
+ExtraDependencies=*:"imagemagick\t\t\nghostscript\t\t\npython3-pil\t\t\nunzip\t\t\nfonts-ibm-plex\t\t"
 ExtraFiles=*:"engine\t/usr/share/gbarte\ndestinos.conf\t/usr/share/gbarte"

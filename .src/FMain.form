@@ -83,8 +83,18 @@
       ToolTip = ("Quitar motas y ruido")
       Text = ("Motas")
     }
+    { btnFITinWindows Button
+      MoveScaled(63.3333,0,10,4)
+      ToolTip = ("Ajustar la imagen a la ventana")
+      Text = ("Ajustar")
+    }
+    { btnGotero ToggleButton
+      MoveScaled(74,0,4,4)
+      ToolTip = ("Cuentagotas: con un clic en la imagen, los valores del archivo que se va a entregar")
+      Picture = Picture["iconos/eye-dropper.png"]
+    }
     { Spring1 Spring
-      MoveScaled(66,0,5,4)
+      MoveScaled(84,0,5,4)
     }
     { cmbDestino ComboBox
       MoveScaled(90,0,40,4)
@@ -110,7 +120,10 @@
     #Translate = False
     NoTabFocus = True
     Limit = 10000
+    Blink = True
+    CursorStyle = TerminalView.Underline
     ShowScrollBar = True
+    ShowLink = True
   }
   { hbxEstado HBox
     MoveScaled(1,80,98,4)

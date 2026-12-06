@@ -1,0 +1,306 @@
+' Gambas module file
+
+' ==========================================================
+' MÓDULO    : m_Gotero
+' PROPÓSITO : EL CUENTAGOTAS (AR-01): LOS VALORES DEL ARCHIVO QUE SE VA A
+'             ENTREGAR, NO LOS DE LA PANTALLA. medir.sh HACE LA MISMA CONVERSIÓN
+'             QUE LA EXPORTACIÓN (comun.sh, convertir_documento), A UN CRUDO DE
+'             8 BITS SIN ENCABEZADO: 4 BYTES POR PÍXEL EN CMYK, 1 EN GRIS, 3 EN
+'             RGB. EL PÍXEL SE LEE CON Seek (0,03 ms, AR-02 PUNTO 5).
+'             EL CRUDO VALE PARA UNA VERSIÓN DEL DOCUMENTO Y UN DESTINO: SE
+'             LLAMA medida-<versión>-<destino>.raw Y SE REHACE CUANDO CAMBIA
+'             ALGUNO DE LOS DOS. EL ANTERIOR SE BORRA.
+'             LAS COORDENADAS SON LAS DE LA COPIA DE TRABAJO, QUE COINCIDEN CON
+'             LAS DE LA SALIDA (LA REDUCCIÓN POR EL TOPE ESTÁ EN EL REGISTRO).
+'             SI medir.sh INFORMA OTRAS MEDIDAS, NO SE MUESTRA NINGÚN NÚMERO.
+' DEPENDENCIAS: m_Documento, m_Destinos, m_Lanzadora (EjecutarSilencioso),
+'             m_InicioCierre, m_PanelInfo
+' ==========================================================
+
+' EL CRUDO EN USO Y LO QUE DESCRIBE
+Private $sCrudo As String
+Private $iVersionCrudo As Integer = -1
+Private $sDestinoCrudo As String
+Private $iAnchoCrudo As Integer
+Private $iAltoCrudo As Integer
+Private $iCanales As Integer
+
+' EL ÚLTIMO PUNTO MEDIDO, CON SU VERSIÓN Y SU DESTINO (PARA SABER SI SIGUE VALIENDO)
+Private $iX As Integer = -1
+Private $iY As Integer = -1
+Private $iVersionPunto As Integer = -1
+Private $sDestinoPunto As String
+
+' ============================================
+' Función   : Activar
+' Propósito : El cuentagotas pasa a ser la herramienta activa: el panel invita
+'             a hacer clic
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Activar()
+
+  $iX = -1
+  $iY = -1
+  m_PanelInfo.FijarHerramienta(["Cuentagotas", "hacé clic en la imagen"])
+
+End
+
+' ============================================
+' Función   : Desactivar
+' Propósito : Saca los valores del cuentagotas del panel
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Desactivar()
+
+  ' --- 1. INICIALIZACIÓN: UN ARREGLO VACÍO (New NO VA COMO ARGUMENTO) ---
+  Dim aVacio As New String[]
+
+  ' --- 2. SIN PUNTO Y SIN PARES EN EL PANEL ---
+  $iX = -1
+  $iY = -1
+  m_PanelInfo.FijarHerramienta(aVacio)
+
+End
+
+' ============================================
+' Función   : Reiniciar
+' Propósito : Documento nuevo: la versión vuelve a empezar, así que el punto y
+'             el crudo del anterior no pueden confundirse con los nuevos. El
+'             crudo ya lo borró VaciarTrabajo
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Reiniciar()
+
+  $sCrudo = ""
+  $iVersionCrudo = -1
+  $sDestinoCrudo = ""
+  $iX = -1
+  $iY = -1
+  $iVersionPunto = -1
+
+End
+
+' ============================================
+' Función   : Punto
+' Propósito : El último punto medido, para que el visor lo marque
+' Parámetros: (ninguno)
+' Retorna   : Integer[] — [x, y]; Null si no hay uno válido
+' ============================================
+Public Function Punto() As Integer[]
+
+  If $iX < 0 Then Return Null
+  If $iVersionPunto <> m_Documento.Version() Then Return Null
+  If $sDestinoPunto <> m_Documento.Destino() Then Return Null
+  Return [$iX, $iY]
+
+End
+
+' ============================================
+' Función   : Refrescar
+' Propósito : Después de un cambio del documento o del destino, los valores
+'             mostrados ya no son los del archivo: se invita a volver a medir.
+'             No se mide solo: medir lanza un script
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Refrescar()
+
+  If $iX < 0 Then Return
+  If Punto() = Null Then
+    $iX = -1
+    m_PanelInfo.FijarHerramienta(["Cuentagotas", "cambió la imagen o el destino: hacé clic de nuevo"])
+  Endif
+
+End
+
+' ============================================
+' Función   : PrepararCrudo
+' Propósito : Deja listo el crudo de la versión y el destino actuales. Si ya
+'             está, no hace nada. Si no, borra el anterior y corre medir.sh
+'             sin consola
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si hay un crudo válido
+' ============================================
+Private Function PrepararCrudo() As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim sNuevo As String
+  Dim sSalida As String
+  Dim sLinea As String
+  Dim aCampos As String[]
+  Dim aMedidas As String[]
+  Dim bLeido As Boolean
+
+  ' --- 2. ¿SIGUE VALIENDO EL QUE HAY? ---
+  If $iVersionCrudo = m_Documento.Version() Then
+    If $sDestinoCrudo = m_Documento.Destino() Then
+      If Exist($sCrudo) Then Return True
+    Endif
+  Endif
+
+  ' --- 3. GUARDS: SIN PERFILES NO HAY CONVERSIÓN ---
+  If Not m_InicioCierre.PerfilesCompletos() Then
+    Message.Warning("Para medir hacen falta los perfiles de color, y faltan." & gb.NewLine &
+      "Ver el aviso del arranque.")
+    Return False
+  Endif
+
+  ' --- 4. EL ANTERIOR SE BORRA (UNA IMAGEN GRANDE EN CMYK SON CIENTOS DE MB) ---
+  If $sCrudo <> "" Then Try Kill $sCrudo
+  $sCrudo = ""
+  $iVersionCrudo = -1
+
+  ' --- 5. REGISTRO Y COPIA DE TRABAJO AL DÍA, Y medir.sh ---
+  If Not m_Documento.PrepararParaEngine() Then Return False
+  sNuevo = m_InicioCierre.RutaTrabajo() &/ "medida-" & CStr(m_Documento.Version()) & "-" & m_Documento.Destino() & ".raw"
+  sSalida = m_Lanzadora.EjecutarSilencioso("medir.sh",
+    [m_Documento.Fuente(), m_Documento.RutaTrabajoPng(), m_Documento.RutaRegistro(), m_Documento.Destino(), sNuevo])
+
+  ' --- 6. LA LÍNEA «MEDIDAS <ancho>x<alto> <canales>» ---
+  For Each sLinea In Split(sSalida, "\n")
+    If Left(sLinea, 8) <> "MEDIDAS " Then Continue
+    aCampos = Split(Trim(Mid(sLinea, 9)), " ")
+    If aCampos.Count <> 2 Then Continue
+    aMedidas = Split(aCampos[0], "x")
+    If aMedidas.Count <> 2 Then Continue
+    Try $iAnchoCrudo = CInt(aMedidas[0])
+    If Not Error Then Try $iAltoCrudo = CInt(aMedidas[1])
+    If Not Error Then Try $iCanales = CInt(aCampos[1])
+    If Not Error Then bLeido = True
+  Next
+  ' CADA CONDICIÓN POR SEPARADO: Not NO SE ENCADENA CON OTRO OPERADOR (GV-12)
+  If bLeido Then
+    If Not Exist(sNuevo) Then bLeido = False
+  Endif
+  If Not bLeido Then
+    Message.Error("No se pudo medir: medir.sh no dio el resultado esperado." & gb.NewLine & gb.NewLine &
+      "Probá guardar: el motivo, si lo hay, aparece en la consola.")
+    Return False
+  Endif
+
+  ' --- 7. LAS MEDIDAS TIENEN QUE SER LAS DE LA COPIA DE TRABAJO ---
+  If $iAnchoCrudo <> m_Documento.Imagen().W Or $iAltoCrudo <> m_Documento.Imagen().H Then
+    Try Kill sNuevo
+    Message.Error("La medición no coincide con la imagen: " & CStr($iAnchoCrudo) & " × " & CStr($iAltoCrudo) &
+      " px contra " & CStr(m_Documento.Imagen().W) & " × " & CStr(m_Documento.Imagen().H) & " px." & gb.NewLine &
+      "No se muestra ningún valor.")
+    Return False
+  Endif
+
+  ' --- 8. EL CRUDO NUEVO ---
+  $sCrudo = sNuevo
+  $iVersionCrudo = m_Documento.Version()
+  $sDestinoCrudo = m_Documento.Destino()
+  Return True
+
+End
+
+' ============================================
+' Función   : LeerPixel
+' Propósito : Los bytes de un píxel del crudo, con Seek
+' Parámetros: iX As Integer — x en la imagen
+'             iY As Integer — y en la imagen
+' Retorna   : Integer[] — un valor de 0 a 255 por canal; Null si no se pudo leer
+' ============================================
+Private Function LeerPixel(iX As Integer, iY As Integer) As Integer[]
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim hArchivo As File
+  Dim lPosicion As Long
+  Dim bValor As Byte
+  Dim aValores As New Integer[]
+  Dim iCanal As Integer
+
+  ' --- 2. LA POSICIÓN: Long, UN CRUDO CMYK GRANDE PASA LOS 2 GB DE UN Integer ---
+  lPosicion = (CLong(iY) * $iAnchoCrudo + iX) * $iCanales
+
+  ' --- 3. ABRIR, UBICAR Y LEER UN BYTE POR CANAL ---
+  Try hArchivo = Open $sCrudo For Read
+  If Error Then
+    Message.Error("No se pudo leer la medición:" & gb.NewLine & Error.Text)
+    Return Null
+  Endif
+  Try Seek #hArchivo, lPosicion
+  If Not Error Then
+    For iCanal = 1 To $iCanales
+      Try Read #hArchivo, bValor
+      If Error Then Break
+      aValores.Add(bValor)
+    Next
+  Endif
+  Close #hArchivo
+
+  If aValores.Count <> $iCanales Then
+    Message.Error("No se pudo leer el píxel " & CStr(iX) & ", " & CStr(iY) & " de la medición.")
+    Return Null
+  Endif
+
+  Return aValores
+
+End
+
+' ============================================
+' Función   : Porcentaje
+' Propósito : Un byte como porcentaje de tinta, redondeado como lo muestra
+'             Photoshop: 255 = 100 %
+' Parámetros: iByte As Integer — de 0 a 255
+' Retorna   : String — «37 %»
+' ============================================
+Private Function Porcentaje(iByte As Integer) As String
+
+  Return CStr(CInt(Round(iByte * 100 / 255))) & " %"
+
+End
+
+' ============================================
+' Función   : Medir
+' Propósito : Mide un píxel de la copia de trabajo en el archivo que se va a
+'             entregar y pone los valores en el panel: C M Y K en CMYK, K en
+'             gris (un byte 0 es negro: K = 100 % - valor), R G B y el
+'             hexadecimal en RGB
+' Parámetros: iX As Integer — x en la imagen
+'             iY As Integer — y en la imagen
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Medir(iX As Integer, iY As Integer)
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim aValores As Integer[]
+  Dim aPares As New String[]
+  Dim sTipo As String
+
+  ' --- 2. GUARDS ---
+  If Not m_Documento.HayDocumento() Then Return
+  If iX < 0 Or iY < 0 Then Return
+  If iX >= m_Documento.Imagen().W Or iY >= m_Documento.Imagen().H Then Return
+
+  ' --- 3. EL CRUDO Y EL PÍXEL ---
+  If Not PrepararCrudo() Then Return
+  aValores = LeerPixel(iX, iY)
+  If aValores = Null Then Return
+
+  ' --- 4. LOS VALORES, SEGÚN EL TIPO DEL DESTINO ---
+  sTipo = m_Destinos.Tipo(m_Documento.Destino())
+  aPares.Insert(["Cuentagotas", "x " & CStr(iX) & " · y " & CStr(iY)])
+  Select Case sTipo
+    Case "cmyk"
+      aPares.Insert(["C", Porcentaje(aValores[0]), "M", Porcentaje(aValores[1]), "Y", Porcentaje(aValores[2]), "K", Porcentaje(aValores[3])])
+    Case "gris"
+      aPares.Insert(["K", Porcentaje(255 - aValores[0])])
+    Case Else
+      ' UN ARREGLO LITERAL VA EN UNA SOLA LÍNEA: PARTIDO, GAMBAS LO LEE MAL
+      aPares.Insert(["R", CStr(aValores[0]), "G", CStr(aValores[1]), "B", CStr(aValores[2])])
+      aPares.Insert(["Hex", "#" & Hex$(aValores[0], 2) & Hex$(aValores[1], 2) & Hex$(aValores[2], 2)])
+  End Select
+
+  ' --- 5. EL PUNTO, PARA MARCARLO Y PARA SABER SI SIGUE VALIENDO ---
+  $iX = iX
+  $iY = iY
+  $iVersionPunto = m_Documento.Version()
+  $sDestinoPunto = m_Documento.Destino()
+  m_PanelInfo.FijarHerramienta(aPares)
+
+End

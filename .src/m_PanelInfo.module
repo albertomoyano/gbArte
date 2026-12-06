@@ -9,7 +9,7 @@
 '             SON POCAS FILAS: LAS CELDAS SE ASIGNAN DIRECTAMENTE, SIN EL EVENTO
 '             Data (QUE EN UN GridView SE DISPARA EN CADA REPINTADO, GV-15).
 '             Insert EMPALMA UN ARREGLO AL FINAL (GV-13): ASÍ SE ARMAN LOS PARES.
-' DEPENDENCIAS: m_Documento, m_Destinos; FMain.gvInfo (GridView)
+' DEPENDENCIAS: m_Documento, m_Destinos; FMain.gvInfo (GridView) Y FMain.TextoVista
 ' ==========================================================
 
 ' LOS PARES QUE PONE UNA HERRAMIENTA (EL CUENTAGOTAS), ARRIBA DE LOS DEL DOCUMENTO
@@ -86,6 +86,7 @@ Private Function ParesDocumento() As String[]
   Else
     aPares.Insert(["Resolución", "(sin declarar)"])
   Endif
+  aPares.Insert(["Vista", FMain.TextoVista()])
   aPares.Insert(["Destino", m_Destinos.Nombre(m_Documento.Destino())])
   aPares.Insert(["Salida", IIf(m_Documento.Salida() = "", "(sin guardar)", File.Name(m_Documento.Salida()))])
   aPares.Insert(["Sale de", IIf(m_Documento.TieneTono(), "la copia de trabajo", "el original")])

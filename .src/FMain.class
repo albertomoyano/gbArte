@@ -10,12 +10,15 @@
 '             SALIR TIENE UN SOLO CAMINO, POR EL MENÚ O POR LA X: Form_Close
 '             FRENA EL EVENTO Y LLAMA A Salir, QUE MATA EL bash DE LA CONSOLA Y
 '             TERMINA CON Quit. CON Me.Close SOLO, EL PROGRAMA SEGUÍA VIVO (GV-174).
-'             EL VISOR DIBUJA LA COPIA DE TRABAJO AJUSTADA A LA VENTANA, SIN
-'             AMPLIAR, EN UN DrawingArea PROPIO (COMO FAjustesRecortar DE
-'             gbpublisher): LA ESCALA Y EL DESPLAZAMIENTO LOS CALCULA gbArte, Y
-'             CON ELLOS EL CUENTAGOTAS TRADUCE UN CLIC A UN PÍXEL SIN DEPENDER DE
-'             UNA API DE ImageView QUE NO ESTÁ VERIFICADA. SIN ZOOM: ALBERTO CASI
-'             NO TRABAJA CON LA RESOLUCIÓN VISUAL.
+'             EL VISOR ES UN DrawingArea PROPIO: LA ESCALA Y EL DESPLAZAMIENTO
+'             LOS CALCULA gbArte, Y CON ELLOS EL CUENTAGOTAS TRADUCE UN CLIC A UN
+'             PÍXEL SIN DEPENDER DE UNA API DE ImageView QUE NO ESTÁ VERIFICADA.
+'             ZOOM (Alberto, 06/12/2026: «hace falta para mirar detalles»): LA
+'             RUEDA ACERCA Y ALEJA CON CENTRO EN EL PUNTERO; SE DESPLAZA
+'             ARRASTRANDO CON EL BOTÓN DEL MEDIO, O CON EL IZQUIERDO SI EL
+'             CUENTAGOTAS ESTÁ APAGADO; btnFITinWindows VUELVE A AJUSTAR A LA
+'             VENTANA. SE DIBUJA SOLO LA PARTE VISIBLE (Paint.DrawImage CON
+'             RECTÁNGULO DE ORIGEN).
 '             CON UN DESTINO GRIS, EL VISOR MUESTRA LA COPIA DESATURADA (SOLO
 '             PANTALLA); LA CONVERSIÓN REAL ES LA DEL PERFIL (AR-01).
 '             CONTRATO CON m_Lanzadora: TerminalViewConsola, lblMensajes,
@@ -45,10 +48,26 @@ Private $hVistaPrevia As Image
 Private $hVistaGris As Image
 Private $iVersionVistaGris As Integer = -1
 
-' LA GEOMETRÍA DEL ÚLTIMO DIBUJO: LA USA EL CUENTAGOTAS PARA UBICAR EL PÍXEL
+' LA GEOMETRÍA DEL VISOR: PANTALLA = DESPLAZAMIENTO + PÍXEL × ESCALA. LA USAN
+' EL DIBUJO, EL ZOOM Y EL CUENTAGOTAS
 Private $fEscala As Float
-Private $iVistaX As Integer
-Private $iVistaY As Integer
+Private $fDespX As Float
+Private $fDespY As Float
+
+' AJUSTADA A LA VENTANA (SIN ZOOM DEL USUARIO). UNA IMAGEN DE OTRAS MEDIDAS
+' (OTRO DOCUMENTO, UN GIRO, UN RECORTE) VUELVE A AJUSTARSE
+Private $bAjustada As Boolean = True
+Private $iAnchoVisto As Integer
+Private $iAltoVisto As Integer
+
+' EL ZOOM: CUÁNTO CAMBIA POR PASO DE LA RUEDA Y HASTA DÓNDE ACERCA
+Private Const PASO_ZOOM As Float = 1.25
+Private Const ZOOM_MAXIMO As Float = 32
+
+' EL ARRASTRE PARA DESPLAZARSE: SI HAY UNO Y DÓNDE ESTABA EL PUNTERO
+Private $bArrastrando As Boolean
+Private $iArrastreX As Integer
+Private $iArrastreY As Integer
 
 ' ============================================
 ' Función   : Form_Show
@@ -99,16 +118,21 @@ End
 ' Función   : IniciarConsola
 ' Propósito : Arranca el bash de la consola en la carpeta de trabajo, con
 '             fuente y colores explícitos: si se deja la fuente por omisión,
-'             Qt sintetiza el bold y se ve mal (GV-42)
+'             Qt sintetiza el bold y se ve mal (GV-42). LA MISMA CONSOLA QUE
+'             gbpublisher (FMain.Form_Open, apartado 8, y las propiedades de
+'             TerminalViewProyecto en su .form: Blink, CursorStyle Underline,
+'             ShowLink): IBM Plex Mono 12, fondo marrón oscuro, letra clara.
+'             gbArte NO LLEVA LAS FUENTES: IBM Plex VIENE EN EL PAQUETE
+'             fonts-ibm-plex DE UBUNTU, DEPENDENCIA DEL .deb
 ' Parámetros: (ninguno)
 ' Retorna   : (Sub, sin retorno)
 ' ============================================
 Private Sub IniciarConsola()
 
   ' --- 1. ASPECTO ---
-  TerminalViewConsola.Font.Name = "DejaVu Sans Mono"
-  TerminalViewConsola.Font.Size = 11
-  TerminalViewConsola.Background = Color.RGB(45, 30, 20)
+  TerminalViewConsola.Font.Name = "IBM Plex Mono"
+  TerminalViewConsola.Font.Size = 12
+  TerminalViewConsola.Background = Color.RGB(45, 30, 20)   ' MARRÓN OSCURO
   TerminalViewConsola.Foreground = Color.RGB(230, 220, 210)
 
   ' --- 2. EL bash, COMO EN gbpublisher ---
@@ -198,7 +222,9 @@ Public Sub menuAbrir_Click()
   If Dialog.OpenFile() Then Return
   sRuta = Dialog.Path
 
-  ' --- 4. UN PDF PASA POR LA ELECCIÓN DE PÁGINA; UNA IMAGEN, DIRECTO ---
+  ' --- 4. UN PDF PASA POR LA ELECCIÓN DE PÁGINA; UNA IMAGEN, DIRECTO. EL
+  '        CUENTAGOTAS EMPIEZA DE NUEVO: LA VERSIÓN DEL DOCUMENTO TAMBIÉN ---
+  m_Gotero.Reiniciar()
   If LCase(File.Ext(sRuta)) = "pdf" Then
     AbrirPdf(sRuta)
   Else
@@ -547,6 +573,8 @@ Private Sub ActualizarHabilitados()
   btnNormalizar.Enabled = bHay
   btnEnfocar.Enabled = bHay
   btnMotas.Enabled = bHay
+  btnGotero.Enabled = bHay
+  btnFITinWindows.Enabled = bHay
 
 End
 
@@ -579,7 +607,9 @@ Public Sub RefrescarTodo()
   ' --- 2. MENÚ Y BOTONES ---
   ActualizarHabilitados()
 
-  ' --- 3. VISOR Y PANEL ---
+  ' --- 3. VISOR Y PANEL. EL CUENTAGOTAS INVITA A MEDIR DE NUEVO SI CAMBIÓ LA
+  '        IMAGEN O EL DESTINO ---
+  m_Gotero.Refrescar()
   dwVisor.Refresh()
   m_PanelInfo.Mostrar()
 
@@ -627,23 +657,304 @@ Public Sub dwVisor_Draw()
 
   ' --- 1. INICIALIZACIÓN ---
   Dim hImagen As Image
-  Dim iAncho As Integer
-  Dim iAlto As Integer
+  Dim iX0 As Integer
+  Dim iY0 As Integer
+  Dim iX1 As Integer
+  Dim iY1 As Integer
 
   ' --- 2. SIN IMAGEN, NADA ---
   hImagen = ImagenAMostrar()
   If hImagen = Null Then Return
 
-  ' --- 3. ESCALA QUE HACE ENTRAR LA IMAGEN ENTERA, CON TOPE EN 1 ---
-  $fEscala = Min(dwVisor.W / hImagen.W, dwVisor.H / hImagen.H)
-  If $fEscala > 1 Then $fEscala = 1
-  iAncho = Round(hImagen.W * $fEscala)
-  iAlto = Round(hImagen.H * $fEscala)
-  $iVistaX = (dwVisor.W - iAncho) \ 2
-  $iVistaY = (dwVisor.H - iAlto) \ 2
+  ' --- 3. OTRAS MEDIDAS: SE VUELVE A AJUSTAR ---
+  If hImagen.W <> $iAnchoVisto Or hImagen.H <> $iAltoVisto Then
+    $bAjustada = True
+    $iAnchoVisto = hImagen.W
+    $iAltoVisto = hImagen.H
+  Endif
 
-  ' --- 4. DIBUJAR ---
-  Try Paint.DrawImage(hImagen, $iVistaX, $iVistaY, iAncho, iAlto)
+  ' --- 4. LA GEOMETRÍA: AJUSTADA, O LA DEL ZOOM DENTRO DE LÍMITES ---
+  If $bAjustada Then
+    $fEscala = EscalaAjustada(hImagen)
+  Endif
+  AcotarDesplazamiento(hImagen)
+
+  ' --- 5. LA PARTE VISIBLE, EN PÍXELES DE LA IMAGEN ---
+  iX0 = Max(0, Int(- $fDespX / $fEscala))
+  iY0 = Max(0, Int(- $fDespY / $fEscala))
+  iX1 = Min(hImagen.W, CInt(Ceil((dwVisor.W - $fDespX) / $fEscala)))
+  iY1 = Min(hImagen.H, CInt(Ceil((dwVisor.H - $fDespY) / $fEscala)))
+  If iX1 <= iX0 Or iY1 <= iY0 Then Return
+
+  ' --- 6. DIBUJAR SOLO ESA PARTE: CON UNA IMAGEN GRANDE MUY AMPLIADA, ESCALAR
+  '        LA IMAGEN ENTERA SERÍA LENTO. MEDIDO (3.19): EL ÚLTIMO ARGUMENTO ES
+  '        EL RECTÁNGULO DE ORIGEN, Y SE ESCALA AL DESTINO ---
+  Try Paint.DrawImage(hImagen, $fDespX + iX0 * $fEscala, $fDespY + iY0 * $fEscala,
+    (iX1 - iX0) * $fEscala, (iY1 - iY0) * $fEscala, 1.0, Rect(iX0, iY0, iX1 - iX0, iY1 - iY0))
+
+  ' --- 7. LA MARCA DEL CUENTAGOTAS: UN CÍRCULO BLANCO CON BORDE NEGRO, QUE SE
+  '        VE SOBRE CUALQUIER COLOR ---
+  If btnGotero.Value Then DibujarMarcaGotero()
+
+End
+
+' ============================================
+' Función   : EscalaAjustada
+' Propósito : La escala que hace entrar la imagen entera en el visor, sin
+'             ampliar (tope 1)
+' Parámetros: hImagen As Image — la imagen
+' Retorna   : Float — la escala
+' ============================================
+Private Function EscalaAjustada(hImagen As Image) As Float
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim fEscala As Float
+
+  ' --- 2. LA MENOR DE LAS DOS PROPORCIONES, SIN PASAR DE 1 ---
+  fEscala = Min(dwVisor.W / hImagen.W, dwVisor.H / hImagen.H)
+  If fEscala > 1 Then fEscala = 1
+  If fEscala <= 0 Then fEscala = 1
+  Return fEscala
+
+End
+
+' ============================================
+' Función   : AcotarDesplazamiento
+' Propósito : Una imagen más chica que el visor queda centrada; una más grande
+'             no deja ver fondo de un lado mientras sobra imagen del otro
+' Parámetros: hImagen As Image — la imagen
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub AcotarDesplazamiento(hImagen As Image)
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim fAncho As Float
+  Dim fAlto As Float
+
+  ' --- 2. HORIZONTAL ---
+  fAncho = hImagen.W * $fEscala
+  If fAncho <= dwVisor.W Then
+    $fDespX = (dwVisor.W - fAncho) / 2
+  Else
+    $fDespX = Max(dwVisor.W - fAncho, Min(0, $fDespX))
+  Endif
+
+  ' --- 3. VERTICAL ---
+  fAlto = hImagen.H * $fEscala
+  If fAlto <= dwVisor.H Then
+    $fDespY = (dwVisor.H - fAlto) / 2
+  Else
+    $fDespY = Max(dwVisor.H - fAlto, Min(0, $fDespY))
+  Endif
+
+End
+
+' ============================================
+' Función   : dwVisor_MouseWheel
+' Propósito : Acerca o aleja un paso, con centro en el puntero: el píxel que
+'             está debajo queda debajo. Medido (3.19): Mouse.Delta es +1 o -1
+'             por paso. No se aleja más allá del ajuste a la ventana
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub dwVisor_MouseWheel()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim hImagen As Image
+  Dim fNueva As Float
+  Dim fMinima As Float
+  Dim fPx As Float
+  Dim fPy As Float
+
+  ' --- 2. SIN IMAGEN, NADA ---
+  hImagen = ImagenAMostrar()
+  If hImagen = Null Then Return
+  If $fEscala <= 0 Then Return
+
+  ' --- 3. LA ESCALA NUEVA, ENTRE EL AJUSTE Y EL MÁXIMO ---
+  If Mouse.Delta > 0 Then
+    fNueva = Min($fEscala * PASO_ZOOM, ZOOM_MAXIMO)
+  Else
+    fNueva = $fEscala / PASO_ZOOM
+  Endif
+  fMinima = EscalaAjustada(hImagen)
+  If fNueva <= fMinima Then
+    AjustarVentana()
+    Return
+  Endif
+
+  ' --- 4. EL PÍXEL BAJO EL PUNTERO SE QUEDA BAJO EL PUNTERO ---
+  fPx = (Mouse.X - $fDespX) / $fEscala
+  fPy = (Mouse.Y - $fDespY) / $fEscala
+  $fEscala = fNueva
+  $fDespX = Mouse.X - fPx * $fEscala
+  $fDespY = Mouse.Y - fPy * $fEscala
+  $bAjustada = False
+
+  dwVisor.Refresh()
+  m_PanelInfo.Mostrar()
+
+End
+
+' ============================================
+' Función   : AjustarVentana
+' Propósito : Vuelve a la imagen entera ajustada al visor
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub AjustarVentana()
+
+  $bAjustada = True
+  dwVisor.Refresh()
+  m_PanelInfo.Mostrar()
+
+End
+
+' ============================================
+' Función   : btnFITinWindows_Click
+' Propósito : Ajustar a la ventana
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnFITinWindows_Click()
+
+  AjustarVentana()
+
+End
+
+' ============================================
+' Función   : TextoVista
+' Propósito : El zoom, para el panel: «ajustada · 23 %» o «150 %»
+' Parámetros: (ninguno)
+' Retorna   : String — el texto
+' ============================================
+Public Function TextoVista() As String
+
+  ' --- 1. LA ESCALA COMO PORCENTAJE ENTERO ---
+  If $bAjustada Then Return "ajustada · " & CStr(CInt(Round($fEscala * 100))) & " %"
+  Return CStr(CInt(Round($fEscala * 100))) & " %"
+
+End
+
+' ============================================
+' Función   : DibujarMarcaGotero
+' Propósito : Marca en el visor el último punto medido, si sigue valiendo
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub DibujarMarcaGotero()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim aPunto As Integer[]
+  Dim fX As Float
+  Dim fY As Float
+
+  ' --- 2. EL PUNTO, EN COORDENADAS DEL VISOR (CENTRO DEL PÍXEL) ---
+  aPunto = m_Gotero.Punto()
+  If aPunto = Null Then Return
+  fX = $fDespX + (aPunto[0] + 0.5) * $fEscala
+  fY = $fDespY + (aPunto[1] + 0.5) * $fEscala
+
+  ' --- 3. DOS CÍRCULOS: NEGRO Y BLANCO ---
+  Paint.LineWidth = 3
+  Paint.Background = Color.Black
+  Paint.Arc(fX, fY, 6)
+  Paint.Stroke
+  Paint.LineWidth = 1
+  Paint.Background = Color.White
+  Paint.Arc(fX, fY, 6)
+  Paint.Stroke
+
+End
+
+' ============================================
+' Función   : btnGotero_Click
+' Propósito : Prende o apaga el cuentagotas. Prendido, el puntero es una cruz y
+'             un clic en el visor mide
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnGotero_Click()
+
+  If btnGotero.Value Then
+    dwVisor.Mouse = Mouse.Cross
+    m_Gotero.Activar()
+  Else
+    dwVisor.Mouse = Mouse.Default
+    m_Gotero.Desactivar()
+  Endif
+  dwVisor.Refresh()
+
+End
+
+' ============================================
+' Función   : dwVisor_MouseDown
+' Propósito : El botón del medio, o el izquierdo con el cuentagotas apagado,
+'             empieza a desplazar la imagen. El izquierdo con el cuentagotas
+'             prendido mide el píxel. Medido (3.19): Mouse.Middle y Mouse.Left
+'             dicen qué botón se apretó
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub dwVisor_MouseDown()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim aPixel As Integer[]
+  Dim bDesplazar As Boolean
+
+  ' --- 2. ¿DESPLAZAR? CADA CONDICIÓN POR SEPARADO (GV-12) ---
+  If Mouse.Middle Then bDesplazar = True
+  If Mouse.Left Then
+    If Not btnGotero.Value Then bDesplazar = True
+  Endif
+  If bDesplazar Then
+    $bArrastrando = True
+    $iArrastreX = Mouse.X
+    $iArrastreY = Mouse.Y
+    Return
+  Endif
+
+  ' --- 3. MEDIR: CUENTAGOTAS PRENDIDO, BOTÓN IZQUIERDO, DENTRO DE LA IMAGEN ---
+  If Not btnGotero.Value Then Return
+  If Not Mouse.Left Then Return
+  aPixel = PixelEnVista(Mouse.X, Mouse.Y)
+  If aPixel = Null Then Return
+
+  ' LA PRIMERA VEZ EN UNA VERSIÓN CORRE medir.sh
+  m_Gotero.Medir(aPixel[0], aPixel[1])
+  dwVisor.Refresh()
+
+End
+
+' ============================================
+' Función   : dwVisor_MouseMove
+' Propósito : Desplaza la imagen mientras dura el arrastre
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub dwVisor_MouseMove()
+
+  ' --- 1. SOLO DURANTE UN ARRASTRE ---
+  If Not $bArrastrando Then Return
+
+  ' --- 2. LA IMAGEN SIGUE AL PUNTERO; AcotarDesplazamiento LA FRENA EN LOS BORDES ---
+  $fDespX += Mouse.X - $iArrastreX
+  $fDespY += Mouse.Y - $iArrastreY
+  $iArrastreX = Mouse.X
+  $iArrastreY = Mouse.Y
+  dwVisor.Refresh()
+
+End
+
+' ============================================
+' Función   : dwVisor_MouseUp
+' Propósito : Termina el arrastre
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub dwVisor_MouseUp()
+
+  $bArrastrando = False
 
 End
 
@@ -666,8 +977,8 @@ Public Function PixelEnVista(iX As Integer, iY As Integer) As Integer[]
   If $fEscala <= 0 Then Return Null
 
   ' --- 3. DESCONTAR EL CENTRADO Y DIVIDIR POR LA ESCALA ---
-  iPx = Int((iX - $iVistaX) / $fEscala)
-  iPy = Int((iY - $iVistaY) / $fEscala)
+  iPx = Int((iX - $fDespX) / $fEscala)
+  iPy = Int((iY - $fDespY) / $fEscala)
   If iPx < 0 Or iPy < 0 Then Return Null
   If iPx >= m_Documento.Imagen().W Or iPy >= m_Documento.Imagen().H Then Return Null
 
