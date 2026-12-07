@@ -1,0 +1,326 @@
+' Gambas class file
+
+' ==========================================================
+' FORMULARIO: FPaginaPDF
+' PROPÓSITO : ELEGIR LA PÁGINA DE UN PDF Y LA RESOLUCIÓN CON QUE SE ABRE
+'             (AR-01; DISEÑO APROBADO POR Alberto EL 06/12/2026): LA LISTA DE
+'             PÁGINAS A LA IZQUIERDA, LA ELEGIDA GRANDE A LA DERECHA CON SU
+'             TAMAÑO EN mm, Y UN COMBO DE 150, 300 Y 600 ppp (300 POR OMISIÓN)
+'             CON LAS MEDIDAS EN PÍXELES QUE RESULTAN. SI PASAN EL TOPE, AVISA
+'             ANTES DE ABRIR CON LOS ppp QUE VAN A QUEDAR. UN PDF CON CONTRASEÑA
+'             NO SE ABRE.
+'             gb.poppler SOLO MUESTRA: LA PÁGINA LA RASTERIZA GHOSTSCRIPT, QUE
+'             CONSERVA EL NEGRO PURO (AR-05).
+'             MEDIDO (gb.poppler 3.19, CONTENEDOR, 06/12/2026):
+'             - PdfDocument.Resolution (72 POR OMISIÓN) FIJA LA ESCALA: CON ELLA
+'               W Y H DAN EL TAMAÑO DE LA PÁGINA, Y Render() SIN ARGUMENTOS LA
+'               DIBUJA. Render(0, 0, 0, 0, 0, n) DA UNA IMAGEN DE 0 × 0.
+'             - UNA PÁGINA FUERA DE RANGO DA «Null object»: SE CONTROLA SIEMPRE.
+'             - PdfPage ES UNA CLASE OCULTA: SE USA documento[índice] SIN
+'               DECLARAR UNA VARIABLE DE ESE TIPO.
+'             USO: FPaginaPDF.Cargar(ruta), Y SI DEVUELVE True,
+'             FPaginaPDF.ShowModal(). LA ELECCIÓN QUEDA EN
+'             m_Documento.iPaginaElegida Y m_Documento.iPppElegido (RC-GM-13):
+'             PÁGINA 0 ES CANCELAR.
+' ==========================================================
+
+' EL TOPE DE PÍXELES DE abrir.sh (comun.sh, TOPE_PIXELES; AR-02): 128 MiB DE Qt.
+' CON DECIMAL: Const As Float = 33554432 DA 0 EN GAMBAS 3.19 (mt9)
+Private Const TOPE_PIXELES As Float = 33554432.0
+
+' LAS RESOLUCIONES QUE SE OFRECEN, Y LA INICIAL
+Private $aPpp As Integer[] = [150, 300, 600]
+Private Const PPP_INICIAL As Integer = 300
+
+Private $hDocumento As PdfDocument
+Private $sRuta As String
+
+' LA PÁGINA DIBUJADA, PARA NO VOLVER A DIBUJARLA EN CADA REPINTADO
+Private $hVista As Image
+Private $iPaginaVista As Integer = -1
+Private $iAnchoVista As Integer
+Private $iAltoVista As Integer
+
+' ============================================
+' Función   : Cargar
+' Propósito : Abre el PDF con gb.poppler y prepara el diálogo. Un PDF que no se
+'             puede abrir (dañado, o con contraseña) se avisa y no se sigue
+' Parámetros: sRuta As String — el PDF
+' Retorna   : Boolean — True si se puede mostrar el diálogo
+' ============================================
+Public Function Cargar(sRuta As String) As Boolean
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim hDocumento As PdfDocument
+  Dim iPagina As Integer
+  Dim iPpp As Integer
+
+  ' --- 2. LA ELECCIÓN EMPIEZA CANCELADA (RC-GM-13) ---
+  m_Documento.iPaginaElegida = 0
+  m_Documento.iPppElegido = 0
+
+  ' --- 3. ABRIR. MEDIDO (3.19): CON CONTRASEÑA, «Document is encrypted»; UN
+  '        ARCHIVO QUE NO ES PDF, «PDF document is damaged» ---
+  Try hDocumento = New PdfDocument(sRuta)
+  If Error Then
+    If InStr(LCase(Error.Text), "encrypt") > 0 Then
+      Message.Warning("El PDF tiene contraseña:" & gb.NewLine & File.Name(sRuta) & gb.NewLine & gb.NewLine &
+        "gbArte no abre PDF con contraseña.")
+    Else
+      Message.Warning("No se pudo abrir el PDF:" & gb.NewLine & File.Name(sRuta) & gb.NewLine & gb.NewLine &
+        "Puede estar dañado (" & Error.Text & ").")
+    Endif
+    Return False
+  Endif
+  If hDocumento.Count < 1 Then
+    Message.Warning("El PDF no tiene páginas:" & gb.NewLine & File.Name(sRuta))
+    Return False
+  Endif
+
+  ' --- 4. LA LISTA: EL NÚMERO Y, SI ES OTRO, EL QUE LLEVA IMPRESO ---
+  $hDocumento = hDocumento
+  $sRuta = sRuta
+  $iPaginaVista = -1
+  lstPaginas.Clear()
+  For iPagina = 0 To hDocumento.Count - 1
+    If hDocumento[iPagina].Label <> "" And hDocumento[iPagina].Label <> CStr(iPagina + 1) Then
+      lstPaginas.Add(CStr(iPagina + 1) & "  (" & hDocumento[iPagina].Label & ")")
+    Else
+      lstPaginas.Add(CStr(iPagina + 1))
+    Endif
+  Next
+
+  ' --- 5. LAS RESOLUCIONES ---
+  cmbPpp.Clear()
+  For Each iPpp In $aPpp
+    cmbPpp.Add(CStr(iPpp) & " ppp")
+  Next
+  cmbPpp.Index = $aPpp.Find(PPP_INICIAL)
+
+  Me.Title = File.Name(sRuta) & " — " & CStr(hDocumento.Count) & IIf(hDocumento.Count = 1, " página", " páginas")
+  lstPaginas.Index = 0
+  ActualizarInfo()
+  Return True
+
+End
+
+' ============================================
+' Función   : Form_Show
+' Propósito : Sin los botones del marco (SC-20). La salida es Cancelar o
+'             la tecla Escape
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Show()
+
+  m_Ventana.FijarBotones(Me)
+
+End
+
+' ============================================
+' Función   : Form_Open
+' Propósito : Escape cancela
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Open()
+
+  btnCerrar.Cancel = True
+
+End
+
+' ============================================
+' Función   : PaginaElegida
+' Propósito : El índice de la página elegida en la lista, controlado contra
+'             la cantidad de páginas (fuera de rango, poppler da «Null object»)
+' Parámetros: (ninguno)
+' Retorna   : Integer — de 0 a Count - 1; -1 si no hay una válida
+' ============================================
+Private Function PaginaElegida() As Integer
+
+  If $hDocumento = Null Then Return -1
+  If lstPaginas.Index < 0 Then Return -1
+  If lstPaginas.Index >= $hDocumento.Count Then Return -1
+  Return lstPaginas.Index
+
+End
+
+' ============================================
+' Función   : PppElegido
+' Propósito : La resolución del combo
+' Parámetros: (ninguno)
+' Retorna   : Integer — los ppp
+' ============================================
+Private Function PppElegido() As Integer
+
+  If cmbPpp.Index < 0 Then Return PPP_INICIAL
+  Return $aPpp[cmbPpp.Index]
+
+End
+
+' ============================================
+' Función   : MedidasEnPuntos
+' Propósito : El ancho y el alto de una página en puntos (1/72 de pulgada):
+'             con Resolution en 72, W y H valen eso
+' Parámetros: iPagina As Integer — el índice, ya controlado
+' Retorna   : Float[] — [ancho, alto]
+' ============================================
+Private Function MedidasEnPuntos(iPagina As Integer) As Float[]
+
+  $hDocumento.Resolution = 72
+  Return [$hDocumento[iPagina].W, $hDocumento[iPagina].H]
+
+End
+
+' ============================================
+' Función   : ActualizarInfo
+' Propósito : El tamaño de la página en mm, las medidas en píxeles a los ppp
+'             elegidos y, si pasan el tope, el aviso con los ppp que van a
+'             quedar (abrir.sh reduce manteniendo la proporción)
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub ActualizarInfo()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iPagina As Integer
+  Dim aPuntos As Float[]
+  Dim iPpp As Integer
+  Dim fAncho As Float
+  Dim fAlto As Float
+  Dim fFactor As Float
+
+  ' --- 2. SIN PÁGINA VÁLIDA ---
+  iPagina = PaginaElegida()
+  If iPagina < 0 Then
+    lblInfo.Text = ""
+    lblAviso.Text = ""
+    Return
+  Endif
+
+  ' --- 3. mm Y PÍXELES ---
+  aPuntos = MedidasEnPuntos(iPagina)
+  iPpp = PppElegido()
+  fAncho = Round(aPuntos[0] / 72 * iPpp)
+  fAlto = Round(aPuntos[1] / 72 * iPpp)
+  lblInfo.Text = Format(aPuntos[0] / 72 * 25.4, "0") & " × " & Format(aPuntos[1] / 72 * 25.4, "0") & " mm  →  " &
+    CStr(CInt(fAncho)) & " × " & CStr(CInt(fAlto)) & " px (" & Format(fAncho * fAlto / 1000000, "0.0") & " Mpx)"
+
+  ' --- 4. EL TOPE: LA REDUCCIÓN DE abrir.sh, MISMA PROPORCIÓN ---
+  If fAncho * fAlto > TOPE_PIXELES Then
+    fFactor = Sqr(TOPE_PIXELES / (fAncho * fAlto))
+    lblAviso.Text = "Pasa el tope de " & Format(TOPE_PIXELES / 1000000, "0.0") & " Mpx: se va a abrir a unos " &
+      CStr(CInt(Int(iPpp * fFactor))) & " ppp."
+  Else
+    lblAviso.Text = ""
+  Endif
+
+End
+
+' ============================================
+' Función   : lstPaginas_Click
+' Propósito : Otra página: se dibuja y se recalcula la información
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub lstPaginas_Click()
+
+  ActualizarInfo()
+  dwPagina.Refresh()
+
+End
+
+' ============================================
+' Función   : cmbPpp_Click
+' Propósito : Otra resolución: se recalculan las medidas y el aviso
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub cmbPpp_Click()
+
+  ActualizarInfo()
+
+End
+
+' ============================================
+' Función   : dwPagina_Draw
+' Propósito : Dibuja la página elegida ajustada al recuadro. Se vuelve a
+'             dibujar con poppler solo si cambió la página o el tamaño del
+'             recuadro
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub dwPagina_Draw()
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iPagina As Integer
+  Dim aPuntos As Float[]
+  Dim fResolucion As Float
+
+  ' --- 2. SIN PÁGINA VÁLIDA, NADA ---
+  iPagina = PaginaElegida()
+  If iPagina < 0 Then Return
+
+  ' --- 3. DIBUJAR CON poppler SI HACE FALTA: LA RESOLUCIÓN QUE HACE ENTRAR LA
+  '        PÁGINA EN EL RECUADRO; Render() SIN ARGUMENTOS (CON CEROS DA 0 × 0) ---
+  If iPagina <> $iPaginaVista Or dwPagina.W <> $iAnchoVista Or dwPagina.H <> $iAltoVista Then
+    aPuntos = MedidasEnPuntos(iPagina)
+    fResolucion = 72 * Min(dwPagina.W / aPuntos[0], dwPagina.H / aPuntos[1])
+    If fResolucion <= 0 Then Return
+    $hDocumento.Resolution = fResolucion
+    Try $hVista = $hDocumento[iPagina].Render()
+    If Error Then $hVista = Null
+    $iPaginaVista = iPagina
+    $iAnchoVista = dwPagina.W
+    $iAltoVista = dwPagina.H
+  Endif
+
+  ' --- 4. CENTRADA ---
+  If $hVista = Null Then Return
+  Paint.DrawImage($hVista, (dwPagina.W - $hVista.W) \ 2, (dwPagina.H - $hVista.H) \ 2)
+
+End
+
+' ============================================
+' Función   : btnAplicar_Click
+' Propósito : Deja la elección en m_Documento (RC-GM-13) y cierra. La página
+'             va contando desde 1, como la pide rasterizar_pdf.sh
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnAplicar_Click()
+
+  ' --- 1. HACE FALTA UNA PÁGINA VÁLIDA ---
+  If PaginaElegida() < 0 Then Return
+
+  ' --- 2. LA ELECCIÓN Y EL CIERRE ---
+  m_Documento.iPaginaElegida = PaginaElegida() + 1
+  m_Documento.iPppElegido = PppElegido()
+  Me.Close()
+
+End
+
+' ============================================
+' Función   : btnCerrar_Click
+' Propósito : Cierra sin elegir (la página queda en 0)
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub btnCerrar_Click()
+
+  Me.Close()
+
+End
+
+' ============================================
+' Función   : Form_Close
+' Propósito : Suelta el documento de poppler
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub Form_Close()
+
+  $hDocumento = Null
+  $hVista = Null
+
+End

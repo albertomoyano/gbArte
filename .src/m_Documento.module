@@ -26,14 +26,21 @@
 '             ANTES DE CUALQUIER DIÁLOGO (SC-06): Abrir Y AbrirPdf NO PREGUNTAN.
 ' ==========================================================
 
+' LA ELECCIÓN DE FPaginaPDF: UN FORMULARIO MODAL DEVUELVE POR UN MÓDULO, NO POR
+' SUS VARIABLES (RC-GM-13). PÁGINA 0 = CANCELADO
+Public iPaginaElegida As Integer
+Public iPppElegido As Integer
+
 ' LOS ARCHIVOS DE LA CARPETA DE TRABAJO (~/.gbarte/trabajo/)
 Private Const ARCHIVO_TRABAJO As String = "trabajo.png"
 Private Const ARCHIVO_DATOS As String = "original.txt"
 Private Const ARCHIVO_REGISTRO As String = "registro.txt"
 
-' PLAZOS DE LA LANZADORA, EN SEGUNDOS: DESPUÉS PREGUNTA SI SEGUIR ESPERANDO
-Private Const PLAZO_ABRIR As Float = 120
-Private Const PLAZO_EXPORTAR As Float = 300
+' PLAZOS DE LA LANZADORA, EN SEGUNDOS: DESPUÉS PREGUNTA SI SEGUIR ESPERANDO.
+' UNA Const As Float SE ESCRIBE CON DECIMAL: CON UN LITERAL ENTERO, GAMBAS
+' 3.19 LE DA CUALQUIER VALOR (120 → BASURA, 1000 → -24; mt9)
+Private Const PLAZO_ABRIR As Float = 120.0
+Private Const PLAZO_EXPORTAR As Float = 300.0
 
 ' --- EL ORIGINAL ---
 Private $sOriginal As String          ' EL ARCHIVO QUE ABRIÓ EL USUARIO (JPG, PNG O PDF)

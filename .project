@@ -11,6 +11,7 @@ Component=gb.form
 Component=gb.form.terminal
 Component=gb.desktop
 Component=gb.desktop.x11
+Component=gb.poppler
 StartupEnvironment=GB_GUI=gb.qt6
 StartupEnvironment=GB_GUI_PLATFORM=x11
 StartupEnvironment=GB_GUI_DARK_THEME=0

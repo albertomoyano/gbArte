@@ -60,9 +60,10 @@ Private $bAjustada As Boolean = True
 Private $iAnchoVisto As Integer
 Private $iAltoVisto As Integer
 
-' EL ZOOM: CUÁNTO CAMBIA POR PASO DE LA RUEDA Y HASTA DÓNDE ACERCA
+' EL ZOOM: CUÁNTO CAMBIA POR PASO DE LA RUEDA Y HASTA DÓNDE ACERCA. Const As
+' Float CON DECIMAL: CON UN LITERAL ENTERO, GAMBAS 3.19 LE DA CUALQUIER VALOR (mt9)
 Private Const PASO_ZOOM As Float = 1.25
-Private Const ZOOM_MAXIMO As Float = 32
+Private Const ZOOM_MAXIMO As Float = 32.0
 
 ' EL ARRASTRE PARA DESPLAZARSE: SI HAY UNO Y DÓNDE ESTABA EL PUNTERO
 Private $bArrastrando As Boolean
@@ -237,35 +238,21 @@ End
 
 ' ============================================
 ' Función   : AbrirPdf
-' Propósito : La página y la resolución de un PDF. FPaginaPDF (miniaturas con
-'             gb.poppler) llega en el lote siguiente; mientras tanto se piden
-'             con InputBox
+' Propósito : La página y la resolución de un PDF, con FPaginaPDF, y la
+'             apertura. La elección vuelve por m_Documento (RC-GM-13)
 ' Parámetros: sRuta As String — el PDF
 ' Retorna   : (Sub, sin retorno)
 ' ============================================
 Private Sub AbrirPdf(sRuta As String)
 
-  ' --- 1. INICIALIZACIÓN ---
-  Dim sPagina As String
-  Dim sPpp As String
-  Dim iPagina As Integer
-  Dim iPpp As Integer
+  ' --- 1. EL DIÁLOGO (Cargar YA AVISÓ SI EL PDF NO SE PUEDE ABRIR) ---
+  If Not FPaginaPDF.Cargar(sRuta) Then Return
+  FPaginaPDF.ShowModal()
 
-  ' --- 2. PÁGINA Y RESOLUCIÓN (PROVISORIO HASTA FPaginaPDF) ---
-  sPagina = InputBox("Página de " & File.Name(sRuta) & ":", "Abrir un PDF", "1")
-  If sPagina = "" Then Return
-  sPpp = InputBox("Resolución en ppp:", "Abrir un PDF", "300")
-  If sPpp = "" Then Return
-  Try iPagina = CInt(sPagina)
-  If Error Then iPagina = 0
-  Try iPpp = CInt(sPpp)
-  If Error Then iPpp = 0
-  If iPagina < 1 Or iPpp < 1 Then
-    Message.Warning("La página y la resolución tienen que ser números mayores que cero.")
-    Return
-  Endif
+  ' --- 2. PÁGINA 0: CANCELADO ---
+  If m_Documento.iPaginaElegida < 1 Then Return
 
-  m_Documento.AbrirPdf(sRuta, iPagina, iPpp)
+  m_Documento.AbrirPdf(sRuta, m_Documento.iPaginaElegida, m_Documento.iPppElegido)
 
 End
 

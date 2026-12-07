@@ -5,9 +5,27 @@
 ' PROPÓSITO : ELEGIR CON EL MOUSE LA REGIÓN A RECORTAR. EL DE gbpublisher,
 '             CONTRA m_Documento Y m_Operaciones, SIN EL SEMÁFORO DE LAS FIGURAS
 '             DE LIBRO: EL RÓTULO MUESTRA LAS MEDIDAS EN px Y EN cm A LOS ppp DEL
-'             DOCUMENTO. UN DrawingArea Y NO UN ScrollArea: LA IMAGEN SE DIBUJA
-'             AJUSTADA, SIN DESPLAZAMIENTO.
+'             DOCUMENTO. UN DrawingArea: LA IMAGEN SE DIBUJA AJUSTADA.
+'             EL MARCO SE PUEDE CORREGIR (Alberto, 06/12/2026: «NO HAY PRECISIÓN
+'             AL SELECCIONAR EL ÁREA»): UN CUADRADITO EN CADA ESQUINA LA ARRASTRA;
+'             ADENTRO DEL MARCO, SE MUEVE ENTERO; AFUERA, SE EMPIEZA UNO NUEVO.
+'             EL CURSOR DICE QUÉ VA A PASAR (Tracking: MouseMove SIN BOTÓN).
+'             EL MARCO ES ROJO: BLANCO NO SE VEÍA SOBRE UNA TAPA DE FONDO BLANCO.
+'             SE GUARDA EN PÍXELES DE LA IMAGEN, NO DE LA PANTALLA: SOBREVIVE A
+'             UN CAMBIO DE TAMAÑO DEL DIÁLOGO.
 ' ==========================================================
+
+' QUÉ HACE EL ARRASTRE EN CURSO
+Private Const MODO_NADA As Integer = 0
+Private Const MODO_NUEVO As Integer = 1
+Private Const MODO_MOVER As Integer = 2
+Private Const MODO_ESQUINA As Integer = 3
+
+' LAS ESQUINAS: 0 SUP. IZQ., 1 SUP. DER., 2 INF. IZQ., 3 INF. DER. (LA OPUESTA
+' DE n ES 3 - n). EL LADO DEL CUADRADITO Y CUÁNTO PUEDE ERRAR EL PUNTERO, EN
+' PÍXELES DE PANTALLA
+Private Const LADO_ESQUINA As Integer = 9
+Private Const TOLERANCIA As Integer = 7
 
 Private $iAnchoImagen As Integer        ' MEDIDAS DE LA COPIA DE TRABAJO
 Private $iAltoImagen As Integer
@@ -16,12 +34,23 @@ Private $iVistaX As Integer             ' DESPLAZAMIENTO DEL DIBUJO (CENTRADO)
 Private $iVistaY As Integer
 Private $iVistaW As Integer             ' TAMAÑO DEL DIBUJO
 Private $iVistaH As Integer
-Private $bArrastrando As Boolean
+
+' EL MARCO, EN PÍXELES DE LA IMAGEN
 Private $bHaySeleccion As Boolean
-Private $iX1 As Integer                 ' EL MARCO, EN COORDENADAS DE LA VISTA
-Private $iY1 As Integer
-Private $iX2 As Integer
-Private $iY2 As Integer
+Private $iSelX As Integer
+Private $iSelY As Integer
+Private $iSelW As Integer
+Private $iSelH As Integer
+
+' EL ARRASTRE: MODO, Y EL PUNTO DE LA IMAGEN QUE QUEDA FIJO (NUEVO: EL INICIO;
+' ESQUINA: LA OPUESTA) O DESDE DONDE SE MUEVE (MOVER)
+Private $iModo As Integer = MODO_NADA
+Private $iFijoX As Integer
+Private $iFijoY As Integer
+Private $iDesdeX As Integer
+Private $iDesdeY As Integer
+Private $iSelXInicial As Integer
+Private $iSelYInicial As Integer
 
 ' ============================================
 ' Función   : Form_Show
@@ -53,11 +82,14 @@ Public Sub Form_Open()
     Return
   Endif
 
-  ' --- 2. ESTADO INICIAL ---
+  ' --- 2. ESTADO INICIAL. Tracking: MouseMove TAMBIÉN SIN BOTÓN, PARA EL CURSOR
+  '        (PROPIEDAD DE Control EN gb.qt) ---
   $iAnchoImagen = m_Documento.Imagen().W
   $iAltoImagen = m_Documento.Imagen().H
   $bHaySeleccion = False
-  $bArrastrando = False
+  $iModo = MODO_NADA
+  dwRecortar.Tracking = True
+  dwRecortar.Mouse = Mouse.Cross
   ActualizarInforme()
 
 End
@@ -72,6 +104,7 @@ Private Sub CalcularGeometriaVista()
 
   $fEscala = Min(dwRecortar.W / $iAnchoImagen, dwRecortar.H / $iAltoImagen)
   If $fEscala > 1 Then $fEscala = 1
+  If $fEscala <= 0 Then $fEscala = 1
   $iVistaW = Round($iAnchoImagen * $fEscala)
   $iVistaH = Round($iAltoImagen * $fEscala)
   $iVistaX = (dwRecortar.W - $iVistaW) \ 2
@@ -80,59 +113,263 @@ Private Sub CalcularGeometriaVista()
 End
 
 ' ============================================
+' Función   : ImagenX
+' Propósito : Un x del recuadro en píxeles de la imagen, dentro de ella
+' Parámetros: iX As Integer — x en el recuadro
+' Retorna   : Integer — de 0 al ancho de la imagen
+' ============================================
+Private Function ImagenX(iX As Integer) As Integer
+
+  Return Max(0, Min($iAnchoImagen, CInt(Round((iX - $iVistaX) / $fEscala))))
+
+End
+
+' ============================================
+' Función   : ImagenY
+' Propósito : Un y del recuadro en píxeles de la imagen, dentro de ella
+' Parámetros: iY As Integer — y en el recuadro
+' Retorna   : Integer — de 0 al alto de la imagen
+' ============================================
+Private Function ImagenY(iY As Integer) As Integer
+
+  Return Max(0, Min($iAltoImagen, CInt(Round((iY - $iVistaY) / $fEscala))))
+
+End
+
+' ============================================
+' Función   : PantallaX
+' Propósito : Un x de la imagen en el recuadro
+' Parámetros: iX As Integer — x en la imagen
+' Retorna   : Float — x en el recuadro
+' ============================================
+Private Function PantallaX(iX As Integer) As Float
+
+  Return $iVistaX + iX * $fEscala
+
+End
+
+' ============================================
+' Función   : PantallaY
+' Propósito : Un y de la imagen en el recuadro
+' Parámetros: iY As Integer — y en la imagen
+' Retorna   : Float — y en el recuadro
+' ============================================
+Private Function PantallaY(iY As Integer) As Float
+
+  Return $iVistaY + iY * $fEscala
+
+End
+
+' ============================================
+' Función   : EsquinaX
+' Propósito : El x en la imagen de una esquina del marco
+' Parámetros: iEsquina As Integer — 0 sup. izq., 1 sup. der., 2 inf. izq., 3 inf. der.
+' Retorna   : Integer — el x
+' ============================================
+Private Function EsquinaX(iEsquina As Integer) As Integer
+
+  If iEsquina = 1 Or iEsquina = 3 Then Return $iSelX + $iSelW
+  Return $iSelX
+
+End
+
+' ============================================
+' Función   : EsquinaY
+' Propósito : El y en la imagen de una esquina del marco
+' Parámetros: iEsquina As Integer — 0 sup. izq., 1 sup. der., 2 inf. izq., 3 inf. der.
+' Retorna   : Integer — el y
+' ============================================
+Private Function EsquinaY(iEsquina As Integer) As Integer
+
+  If iEsquina >= 2 Then Return $iSelY + $iSelH
+  Return $iSelY
+
+End
+
+' ============================================
+' Función   : EsquinaBajo
+' Propósito : La esquina del marco que está bajo el puntero
+' Parámetros: iX As Integer — x en el recuadro
+'             iY As Integer — y en el recuadro
+' Retorna   : Integer — de 0 a 3; -1 si no hay una
+' ============================================
+Private Function EsquinaBajo(iX As Integer, iY As Integer) As Integer
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iEsquina As Integer
+
+  ' --- 2. SIN MARCO NO HAY ESQUINAS ---
+  If Not $bHaySeleccion Then Return -1
+
+  ' --- 3. LA PRIMERA QUE ESTÉ A TIRO ---
+  For iEsquina = 0 To 3
+    If Abs(iX - PantallaX(EsquinaX(iEsquina))) <= TOLERANCIA Then
+      If Abs(iY - PantallaY(EsquinaY(iEsquina))) <= TOLERANCIA Then Return iEsquina
+    Endif
+  Next
+
+  Return -1
+
+End
+
+' ============================================
+' Función   : DentroDelMarco
+' Propósito : Dice si el puntero está adentro del marco
+' Parámetros: iX As Integer — x en el recuadro
+'             iY As Integer — y en el recuadro
+' Retorna   : Boolean — True si está adentro
+' ============================================
+Private Function DentroDelMarco(iX As Integer, iY As Integer) As Boolean
+
+  If Not $bHaySeleccion Then Return False
+  If iX < PantallaX($iSelX) Or iX > PantallaX($iSelX + $iSelW) Then Return False
+  If iY < PantallaY($iSelY) Or iY > PantallaY($iSelY + $iSelH) Then Return False
+  Return True
+
+End
+
+' ============================================
 ' Función   : dwRecortar_Draw
-' Propósito : Dibuja la imagen y, si lo hay, el marco
+' Propósito : Dibuja la imagen y, si lo hay, el marco en rojo con sus cuatro
+'             esquinas
 ' Parámetros: (ninguno)
 ' Retorna   : (Sub, sin retorno)
 ' ============================================
 Public Sub dwRecortar_Draw()
 
-  ' --- 1. SIN IMAGEN, NADA ---
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iEsquina As Integer
+  Dim fX As Float
+  Dim fY As Float
+  Dim fMedio As Float
+
+  ' --- 2. SIN IMAGEN, NADA ---
   If Not m_Documento.HayDocumento() Then Return
 
-  ' --- 2. GEOMETRÍA (EL DIÁLOGO PUDO CAMBIAR DE TAMAÑO) Y DIBUJO ---
+  ' --- 3. GEOMETRÍA (EL DIÁLOGO PUDO CAMBIAR DE TAMAÑO) Y DIBUJO ---
   CalcularGeometriaVista()
   Try Paint.DrawImage(m_Documento.Imagen(), $iVistaX, $iVistaY, $iVistaW, $iVistaH)
 
-  ' --- 3. EL MARCO, EN BLANCO ---
-  If $bHaySeleccion Or $bArrastrando Then
-    Paint.Rectangle(Min($iX1, $iX2), Min($iY1, $iY2), Abs($iX2 - $iX1), Abs($iY2 - $iY1))
+  ' --- 4. EL MARCO, EN ROJO DE 2 px: SE VE SOBRE BLANCO ---
+  If Not $bHaySeleccion Then Return
+  Paint.Rectangle(PantallaX($iSelX), PantallaY($iSelY), $iSelW * $fEscala, $iSelH * $fEscala)
+  Paint.Background = Color.Red
+  Paint.LineWidth = 2
+  Paint.Stroke
+
+  ' --- 5. LAS ESQUINAS: CUADRADITOS ROJOS CON BORDE BLANCO ---
+  fMedio = LADO_ESQUINA / 2
+  For iEsquina = 0 To 3
+    fX = PantallaX(EsquinaX(iEsquina)) - fMedio
+    fY = PantallaY(EsquinaY(iEsquina)) - fMedio
+    Paint.Rectangle(fX, fY, LADO_ESQUINA, LADO_ESQUINA)
+    Paint.Background = Color.Red
+    Paint.Fill(True)
     Paint.Background = Color.White
     Paint.LineWidth = 1
     Paint.Stroke
-  Endif
+  Next
 
 End
 
 ' ============================================
 ' Función   : dwRecortar_MouseDown
-' Propósito : Empieza el marco en el punto pulsado
+' Propósito : Según dónde se aprieta: una esquina la arrastra, adentro del
+'             marco lo mueve, afuera empieza uno nuevo
 ' Parámetros: (ninguno)
 ' Retorna   : (Sub, sin retorno)
 ' ============================================
 Public Sub dwRecortar_MouseDown()
 
-  $iX1 = Mouse.X
-  $iY1 = Mouse.Y
-  $iX2 = Mouse.X
-  $iY2 = Mouse.Y
-  $bArrastrando = True
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iEsquina As Integer
+
+  ' --- 2. SOLO EL BOTÓN IZQUIERDO ---
+  If Not Mouse.Left Then Return
+
+  ' --- 3. UNA ESQUINA: LA OPUESTA QUEDA FIJA ---
+  iEsquina = EsquinaBajo(Mouse.X, Mouse.Y)
+  If iEsquina >= 0 Then
+    $iModo = MODO_ESQUINA
+    $iFijoX = EsquinaX(3 - iEsquina)
+    $iFijoY = EsquinaY(3 - iEsquina)
+    Return
+  Endif
+
+  ' --- 4. ADENTRO DEL MARCO: SE MUEVE ENTERO ---
+  If DentroDelMarco(Mouse.X, Mouse.Y) Then
+    $iModo = MODO_MOVER
+    $iDesdeX = ImagenX(Mouse.X)
+    $iDesdeY = ImagenY(Mouse.Y)
+    $iSelXInicial = $iSelX
+    $iSelYInicial = $iSelY
+    Return
+  Endif
+
+  ' --- 5. AFUERA: UN MARCO NUEVO DESDE ESTE PUNTO ---
+  $iModo = MODO_NUEVO
+  $iFijoX = ImagenX(Mouse.X)
+  $iFijoY = ImagenY(Mouse.Y)
   $bHaySeleccion = False
   dwRecortar.Refresh()
 
 End
 
 ' ============================================
+' Función   : MarcoEntre
+' Propósito : El marco entre el punto fijo y otro punto de la imagen
+' Parámetros: iX As Integer — x en la imagen
+'             iY As Integer — y en la imagen
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Private Sub MarcoEntre(iX As Integer, iY As Integer)
+
+  $iSelX = Min($iFijoX, iX)
+  $iSelY = Min($iFijoY, iY)
+  $iSelW = Abs(iX - $iFijoX)
+  $iSelH = Abs(iY - $iFijoY)
+
+End
+
+' ============================================
 ' Función   : dwRecortar_MouseMove
-' Propósito : Extiende el marco mientras se arrastra
+' Propósito : Con un arrastre en curso, lo aplica; sin él, pone el cursor que
+'             corresponde a lo que hay bajo el puntero
 ' Parámetros: (ninguno)
 ' Retorna   : (Sub, sin retorno)
 ' ============================================
 Public Sub dwRecortar_MouseMove()
 
-  If Not $bArrastrando Then Return
-  $iX2 = Mouse.X
-  $iY2 = Mouse.Y
+  ' --- 1. INICIALIZACIÓN ---
+  Dim iEsquina As Integer
+
+  ' --- 2. SIN ARRASTRE: EL CURSOR ---
+  If $iModo = MODO_NADA Then
+    iEsquina = EsquinaBajo(Mouse.X, Mouse.Y)
+    If iEsquina = 0 Or iEsquina = 3 Then
+      dwRecortar.Mouse = Mouse.SizeNWSE
+    Else If iEsquina = 1 Or iEsquina = 2 Then
+      dwRecortar.Mouse = Mouse.SizeNESW
+    Else If DentroDelMarco(Mouse.X, Mouse.Y) Then
+      dwRecortar.Mouse = Mouse.SizeAll
+    Else
+      dwRecortar.Mouse = Mouse.Cross
+    Endif
+    Return
+  Endif
+
+  ' --- 3. CON ARRASTRE ---
+  Select Case $iModo
+    Case MODO_NUEVO, MODO_ESQUINA
+      ' EL PUNTO FIJO ES EL INICIO O LA ESQUINA OPUESTA
+      MarcoEntre(ImagenX(Mouse.X), ImagenY(Mouse.Y))
+      $bHaySeleccion = ($iSelW > 0 And $iSelH > 0)
+    Case MODO_MOVER
+      ' MISMO TAMAÑO, DENTRO DE LA IMAGEN
+      $iSelX = Max(0, Min($iAnchoImagen - $iSelW, $iSelXInicial + ImagenX(Mouse.X) - $iDesdeX))
+      $iSelY = Max(0, Min($iAltoImagen - $iSelH, $iSelYInicial + ImagenY(Mouse.Y) - $iDesdeY))
+  End Select
+
   dwRecortar.Refresh()
   ActualizarInforme()
 
@@ -140,46 +377,21 @@ End
 
 ' ============================================
 ' Función   : dwRecortar_MouseUp
-' Propósito : Cierra el arrastre; un clic sin arrastre no es una selección
+' Propósito : Termina el arrastre. Un marco de menos de 3 px de pantalla por
+'             lado (un clic sin arrastre) no cuenta como selección
 ' Parámetros: (ninguno)
 ' Retorna   : (Sub, sin retorno)
 ' ============================================
 Public Sub dwRecortar_MouseUp()
 
-  $bArrastrando = False
-  $bHaySeleccion = (Abs($iX2 - $iX1) >= 3 And Abs($iY2 - $iY1) >= 3)
+  ' --- 1. EL MARCO MÍNIMO, EN PÍXELES DE PANTALLA ---
+  If $iModo = MODO_NUEVO Or $iModo = MODO_ESQUINA Then
+    $bHaySeleccion = ($iSelW * $fEscala >= 3 And $iSelH * $fEscala >= 3)
+  Endif
+
+  $iModo = MODO_NADA
   dwRecortar.Refresh()
   ActualizarInforme()
-
-End
-
-' ============================================
-' Función   : RecorteEnImagen
-' Propósito : El marco en píxeles de la imagen, acotado a ella
-' Parámetros: (ninguno)
-' Retorna   : Integer[] — [x, y, ancho, alto]
-' ============================================
-Private Function RecorteEnImagen() As Integer[]
-
-  ' --- 1. INICIALIZACIÓN ---
-  Dim iX1 As Integer
-  Dim iY1 As Integer
-  Dim iX2 As Integer
-  Dim iY2 As Integer
-
-  ' --- 2. EL MARCO NORMALIZADO, SIN EL CENTRADO Y A ESCALA DE LA IMAGEN ---
-  iX1 = Round((Min($iX1, $iX2) - $iVistaX) / $fEscala)
-  iY1 = Round((Min($iY1, $iY2) - $iVistaY) / $fEscala)
-  iX2 = Round((Max($iX1, $iX2) - $iVistaX) / $fEscala)
-  iY2 = Round((Max($iY1, $iY2) - $iVistaY) / $fEscala)
-
-  ' --- 3. DENTRO DE LA IMAGEN (EL MARCO PUEDE SALIRSE) ---
-  If iX1 < 0 Then iX1 = 0
-  If iY1 < 0 Then iY1 = 0
-  If iX2 > $iAnchoImagen Then iX2 = $iAnchoImagen
-  If iY2 > $iAltoImagen Then iY2 = $iAltoImagen
-
-  Return [iX1, iY1, iX2 - iX1, iY2 - iY1]
 
 End
 
@@ -213,18 +425,15 @@ End
 ' ============================================
 Private Sub ActualizarInforme()
 
-  ' --- 1. INICIALIZACIÓN ---
-  Dim aRecorte As Integer[]
-
-  ' --- 2. SIN MARCO ---
-  If Not $bHaySeleccion And Not $bArrastrando Then
+  ' --- 1. SIN MARCO ---
+  If Not $bHaySeleccion Then
     lblRecortar.Text = Medidas($iAnchoImagen, $iAltoImagen) & "  —  arrastrá para marcar el recorte"
     Return
   Endif
 
-  ' --- 3. CON MARCO ---
-  aRecorte = RecorteEnImagen()
-  lblRecortar.Text = Medidas($iAnchoImagen, $iAltoImagen) & "  →  " & Medidas(aRecorte[2], aRecorte[3])
+  ' --- 2. CON MARCO ---
+  lblRecortar.Text = Medidas($iAnchoImagen, $iAltoImagen) & "  →  " & Medidas($iSelW, $iSelH) &
+    "  —  las esquinas ajustan, adentro mueve"
 
 End
 
@@ -236,15 +445,11 @@ End
 ' ============================================
 Public Sub btnAplicar_Click()
 
-  ' --- 1. INICIALIZACIÓN ---
-  Dim aRecorte As Integer[]
-
-  ' --- 2. SIN MARCO ---
+  ' --- 1. SIN MARCO ---
   If Not $bHaySeleccion Then Return
 
-  ' --- 3. APLICAR Y CERRAR ---
-  aRecorte = RecorteEnImagen()
-  m_Operaciones.Recortar(aRecorte[0], aRecorte[1], aRecorte[2], aRecorte[3])
+  ' --- 2. APLICAR Y CERRAR (EL MARCO YA ESTÁ EN PÍXELES DE LA IMAGEN) ---
+  m_Operaciones.Recortar($iSelX, $iSelY, $iSelW, $iSelH)
   Me.Close()
 
 End
