@@ -7,6 +7,7 @@
   Arrangement = Arrange.Vertical
   Spacing = True
   Margin = True
+  Padding = 4
   { menuArchivo Menu
     Text = ("Archivo")
     { menuAbrir Menu
@@ -39,65 +40,78 @@
     Text = ("Acerca de") & "..."
     { menuAcercaDeGbArte Menu
       Text = ("gbArte")
+      Picture = Picture["iconos/gbArte.svg"]
     }
   }
   { hbxBarra HBox
     MoveScaled(0,0,131.1111,4)
     { btnRotarIzquierda Button
-      MoveScaled(0,0,4.4444,4)
+      MoveScaled(0,0,4,4)
+      NoTabFocus = True
       ToolTip = ("Girar 90° a la izquierda")
-      Text = ("⟲")
+      Picture = Picture["iconos/arrow-left-rotate.png"]
     }
     { btnRotarDerecha Button
-      MoveScaled(4.4444,0,4.4444,4)
+      MoveScaled(4,0,4,4)
+      NoTabFocus = True
       ToolTip = ("Girar 90° a la derecha")
-      Text = ("⟳")
+      Picture = Picture["iconos/arrow-right-rotate.png"]
     }
     { btnRecortar Button
-      MoveScaled(8.8889,0,8.8889,4)
+      MoveScaled(8,0,4,4)
+      NoTabFocus = True
       ToolTip = ("Recortar")
-      Text = ("Recortar")
+      Picture = Picture["iconos/crop-simple.png"]
     }
     { btnTamanio Button
-      MoveScaled(17.7778,0,8.8889,4)
+      MoveScaled(12,0,4,4)
+      NoTabFocus = True
       ToolTip = ("Cambiar el tamaño")
-      Text = ("Tamaño")
+      Picture = Picture["iconos/tamanio.png"]
     }
     { btnBalance Button
-      MoveScaled(26.6667,0,8.8889,4)
+      MoveScaled(16,0,4,4)
+      NoTabFocus = True
       ToolTip = ("Brillo, contraste y gamma")
-      Text = ("Balance")
+      Picture = Picture["iconos/balance.png"]
     }
     { btnNormalizar Button
-      MoveScaled(35.5556,0,10,4)
+      MoveScaled(20,0,4,4)
+      NoTabFocus = True
       ToolTip = ("Estirar el rango tonal")
-      Text = ("Normalizar")
+      Picture = Picture["iconos/normalizar.png"]
     }
     { btnEnfocar Button
-      MoveScaled(45.5556,0,8.8889,4)
+      MoveScaled(24,0,4,4)
+      NoTabFocus = True
       ToolTip = ("Enfocar")
-      Text = ("Enfocar")
+      Picture = Picture["iconos/enfocar.png"]
     }
     { btnMotas Button
-      MoveScaled(54.4444,0,8.8889,4)
+      MoveScaled(28,0,4,4)
+      NoTabFocus = True
       ToolTip = ("Quitar motas y ruido")
-      Text = ("Motas")
+      Picture = Picture["iconos/motas.png"]
     }
     { btnFITinWindows Button
-      MoveScaled(63.3333,0,10,4)
+      MoveScaled(32,0,4,4)
+      NoTabFocus = True
       ToolTip = ("Ajustar la imagen a la ventana")
-      Text = ("Ajustar")
+      Picture = Picture["iconos/ajustar.png"]
     }
     { btnGotero ToggleButton
-      MoveScaled(74,0,4,4)
+      MoveScaled(36,0,4,4)
+      NoTabFocus = True
       ToolTip = ("Cuentagotas: con un clic en la imagen, los valores del archivo que se va a entregar")
       Picture = Picture["iconos/eye-dropper.png"]
     }
     { Spring1 Spring
-      MoveScaled(84,0,5,4)
+      MoveScaled(42,0,4,4)
+      NoTabFocus = True
     }
     { cmbDestino ComboBox
       MoveScaled(90,0,40,4)
+      NoTabFocus = True
       ToolTip = ("Para qué es la salida: papel, gris de una tinta o pantalla")
       ReadOnly = True
     }
@@ -139,6 +153,7 @@
       MoveScaled(75,0,12.2222,4)
       ToolTip = ("Mostrar u ocultar la consola")
       Text = ("Consola")
+      Picture = Picture["iconos/terminal.png"]
     }
   }
 }
