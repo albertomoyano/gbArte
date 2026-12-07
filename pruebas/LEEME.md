@@ -2,7 +2,12 @@
 
 El arnés prueba los scripts de `.hidden/engine/` sin la interfaz. Genera sus propias
 imágenes (ningún archivo de terceros ni figuras de libros) y deja todo en
-`pruebas/salida/`, que está fuera del repositorio.
+`/tmp/gbarte-arnes` (o donde diga `GBARTE_ARNES_SALIDA`), fuera del proyecto:
+`gba3` mete en el ejecutable toda carpeta visible del proyecto, y una salida
+adentro infla el `.deb`.
+
+El paquete de la ECI vive en `~/.gbarte/eci_offset_2009.zip`, por la misma razón
+y porque no se puede redistribuir.
 
 ## 1. Armar una carpeta de perfiles de prueba
 
@@ -22,7 +27,7 @@ tres grises.
 Necesita además `lualatex` (para el PDF de prueba). `exiftool` es optativo: sin él
 se saltea la prueba del giro EXIF.
 
-Si está el paquete de la ECI en `perfiles/eci_offset_2009.zip` (o donde diga
+Si está el paquete de la ECI en `~/.gbarte/eci_offset_2009.zip` (o donde diga
 `GBARTE_ECI_ZIP`), el arnés corre además `preparar_perfiles.sh` en una carpeta propia
 y compara byte a byte los grises y el sRGB con los de `GBARTE_PERFILES`.
 
@@ -36,4 +41,4 @@ Una línea por prueba (PASA / FALLA) y el resumen al final.
 gbArte toma los perfiles de `~/.gbarte/perfiles/` cuando corre desde el IDE. Se arman
 una vez:
 
-    bash .hidden/engine/preparar_perfiles.sh perfiles/eci_offset_2009.zip ~/.gbarte/perfiles
+    bash .hidden/engine/preparar_perfiles.sh ~/.gbarte/eci_offset_2009.zip ~/.gbarte/perfiles

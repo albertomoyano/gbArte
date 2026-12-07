@@ -1,0 +1,10 @@
+PRERELEASE: si
+---
+
+Primera versión publicada de gbArte: trata las imágenes de tapas y folletos de libros.
+
+- Abre JPG, PNG y PDF (una página elegida, a 150, 300 o 600 ppp).
+- Recorta (marco ajustable por las esquinas y movible), gira, cambia el tamaño, ajusta el balance, normaliza, enfoca y quita motas.
+- Entrega en CMYK para imprenta con perfiles FOGRA de la ECI (ilustración, cartulina, obra blanco, obra ahuesado), en gris de una tinta para cada papel y en RGB para pantalla.
+- Cuentagotas con los valores CMYK, K, RGB y hexadecimal.
+- Desde gbpublisher se abre con el botón gbArte de la pestaña de imágenes, parado en la carpeta /media del proyecto.

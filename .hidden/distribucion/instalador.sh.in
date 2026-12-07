@@ -1,0 +1,875 @@
+#!/usr/bin/env bash
+# ============================================================================
+# Script    : instalador.sh
+# Propósito : Instala, actualiza, repara o desinstala gbArte en una computadora
+#             con Linux Mint 22. Es para personas sin formación técnica que
+#             instalan solas: explica cada decisión antes de pedirla y pide la
+#             contraseña UNA sola vez. Sigue el modelo del instalador de
+#             gbpublisher (SC-107), recortado a lo que gbArte necesita.
+#
+# ESTE ARCHIVO SE GENERA. La plantilla es .hidden/distribucion/instalador.sh.in
+# y la completa .hidden/distribucion/publicar.sh con la versión y la huella del
+# .deb. No se edita el instalador publicado: se corrige la plantilla y se
+# publica una revisión (publicar.sh --revision).
+#
+# USO
+#   bash instalador.sh                instala, actualiza o repara
+#   bash instalador.sh --desinstalar  quita gbArte y sus perfiles de color
+#   La línea para pegar está en LEER-INSTALADOR.md y en las notas de la
+#   versión. Se corre SIN sudo.
+#
+# LAS TRES FASES (pkexec autoriza un solo comando)
+#   1. Usuario: controles, diagnóstico, resumen y confirmación; descargas a
+#      ~/gbarte-instalacion/ con su huella: el .deb y el paquete de perfiles de
+#      la ECI (eci.org).
+#   2. root, con pkexec (este mismo archivo, con --fase-root): repositorio de
+#      Gambas, apt con el .deb y la carpeta de perfiles (preparar_perfiles.sh).
+#   3. Usuario: el control final y el cierre.
+#
+# LOS PERFILES DE COLOR NO VIAJAN CON gbArte (AR-06): dos de los tres CMYK de
+# la ECI no traen permiso de redistribución. Se bajan de eci.org, se verifica
+# su huella y preparar_perfiles.sh arma /usr/share/gbarte/perfiles en cada
+# máquina. dpkg no los conoce: por eso existe --desinstalar.
+#
+# ARCHIVOS LOCALES
+#   Si junto a este archivo están el .deb y/o eci_offset_2009.zip con la
+#   huella esperada, los usa y no los descarga. Sirve para probar antes de
+#   publicar (publicar.sh --ensayo) y para una red que bloquee los sitios.
+#
+# SOLO PARA PRUEBAS
+#   GBA_ENSAYO_SISTEMA=1 deja seguir en un sistema que no es Linux Mint 22,
+#   con un aviso. No se documenta para el usuario.
+#
+# SALIDA: 0 terminó bien; 1 algo falló o se canceló.
+# ============================================================================
+
+set -uo pipefail
+
+# --- 0. LO QUE ESCRIBE publicar.sh (NO SE EDITA A MANO) ---
+VERSION="@VERSION@"
+REVISION="@REVISION@"
+DEB_NOMBRE="@DEB_NOMBRE@"
+DEB_SHA="@DEB_SHA@"
+GENERADO="@GENERADO@"
+
+# --- 1. LO FIJO ---
+REPO="albertomoyano/gbArte"
+URL_RELEASE="https://github.com/${REPO}/releases/download/v${VERSION}"
+URL_LEER="https://github.com/${REPO}/blob/v${VERSION}/LEER-INSTALADOR.md"
+URL_ISSUES="https://github.com/${REPO}/issues/new"
+PAQUETE="gbarte"
+TOTAL_PASOS=5
+
+# EL PAQUETE DE PERFILES DE LA ECI. LA DIRECCIÓN Y LA HUELLA SE VERIFICARON EL
+# 06/12/2026 (curl EN LA MÁQUINA DE ALBERTO; LA HUELLA ES LA DE AR-06, LA MISMA
+# QUE CONTROLA preparar_perfiles.sh). SI LA ECI CAMBIA EL ARCHIVO, LA HUELLA NO
+# COINCIDE Y EL INSTALADOR FRENA CON UN AVISO
+ECI_NOMBRE="eci_offset_2009.zip"
+ECI_URL="https://eci.org/lib/exe/eci_offset_2009.zip"
+ECI_SHA="e4537702b825ef14c3eb930f68df0a73550220b832bdda4bd812dcf3fe966306"
+DIR_PERFILES="/usr/share/gbarte/perfiles"
+
+# EL REPOSITORIO DE GAMBAS, CON LOS MISMOS NOMBRES DE ARCHIVO QUE EL DE
+# gbpublisher Y QUE LAS INSTRUCCIONES OFICIALES (gambaswiki.org, «Installation
+# from binary packages»): UNA MÁQUINA QUE YA LO TENÍA QUEDA IGUAL, SIN
+# DUPLICADOS. EL .deb EXIGE GAMBAS 3.22 Y MINT 22 TRAE UNO MÁS VIEJO
+GAMBAS_LISTA="/etc/apt/sources.list.d/home:gambas:stable.list"
+GAMBAS_LINEA="deb http://download.opensuse.org/repositories/home:/gambas:/stable/xUbuntu_24.04/ /"
+GAMBAS_CLAVE_URL="https://download.opensuse.org/repositories/home:gambas:stable/xUbuntu_24.04/Release.key"
+GAMBAS_CLAVE="/etc/apt/trusted.gpg.d/home_gambas_stable.gpg"
+
+# ESPACIO LIBRE MÍNIMO, EN GB. ESTIMADO, NO MEDIDO: GAMBAS CON Qt6, ImageMagick
+# Y Ghostscript EN UNA MÁQUINA SIN NADA. SE MIDE EN EL PRIMER ENSAYO Y SE
+# CORRIGE ACÁ
+MINIMO_GB_NUEVA=3
+MINIMO_GB_ACTUALIZACION=1
+
+# LOS SITIOS QUE TIENEN QUE RESPONDER (LEER-INSTALADOR.md)
+SITIOS=(
+  "https://github.com"
+  "https://release-assets.githubusercontent.com"
+  "https://download.opensuse.org"
+  "https://eci.org"
+)
+
+SCRIPT="$(readlink -f "${BASH_SOURCE[0]}")"
+DIR_SCRIPT="$(dirname "$SCRIPT")"
+
+# --- 2. COLORES Y MENSAJES ---
+if [ -t 1 ]; then
+  ROJO=$'\e[0;31m'; VERDE=$'\e[0;32m'; AMBAR=$'\e[0;33m'
+  AZUL=$'\e[0;34m'; TENUE=$'\e[2m'; NEGRITA=$'\e[1m'; RESET=$'\e[0m'
+  HAY_TERMINAL=1
+else
+  ROJO=""; VERDE=""; AMBAR=""; AZUL=""; TENUE=""; NEGRITA=""; RESET=""
+  HAY_TERMINAL=0
+fi
+
+LOG=""
+PID_PASO=""
+
+# ============================================
+# Función   : registrar
+# Propósito : Escribe una línea con hora en el registro de la corrida
+# Parámetros: $* — el texto
+# Retorna   : 0 siempre
+# ============================================
+registrar() {
+  [ -n "$LOG" ] && printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >> "$LOG"
+  return 0
+}
+
+# ============================================
+# Funciones : ok, aviso, error, info
+# Propósito : Mensajes en pantalla (✔ bien, ⚠ aviso, ✖ hay que resolverlo);
+#             también al registro
+# Parámetros: $* — el texto
+# ============================================
+ok()    { echo "  ${VERDE}✔${RESET} $*"; registrar "OK $*"; }
+aviso() { echo "  ${AMBAR}⚠${RESET} $*"; registrar "AVISO $*"; }
+error() { echo "  ${ROJO}✖${RESET} $*" >&2; registrar "ERROR $*"; }
+info()  { echo "  $*"; registrar "$*"; }
+
+# ============================================
+# Función   : preguntar
+# Propósito : Pregunta s/n. Acepta s, si, sí, S, SI y SÍ (SC-107)
+# Parámetros: $1 — la pregunta
+# Retorna   : 0 si respondió que sí; 1 si no
+# ============================================
+preguntar() {
+  local respuesta
+
+  read -r -p "  $1 [s/n]: " respuesta || respuesta=""
+  registrar "PREGUNTA $1 → ${respuesta}"
+  case "${respuesta,,}" in
+    s|si|sí) return 0 ;;
+    *)       return 1 ;;
+  esac
+}
+
+# ============================================
+# Función   : tiempo
+# Propósito : Da formato al tiempo transcurrido
+# Parámetros: $1 — segundos
+# Retorna   : mm:ss, o h:mm:ss desde la hora, por la salida estándar
+# ============================================
+tiempo() {
+  local s="$1"
+
+  if [ "$s" -ge 3600 ]; then
+    printf '%d:%02d:%02d' $((s / 3600)) $((s % 3600 / 60)) $((s % 60))
+  else
+    printf '%02d:%02d' $((s / 60)) $((s % 60))
+  fi
+}
+
+# ============================================
+# Función   : linea_final
+# Propósito : Escribe la línea con la que termina un paso: el título, una
+#             fila de puntos y el resultado, al ancho de la terminal
+# Parámetros: $1 — prefijo «[n/N] Título»; $2 — resultado; $3 — su color
+# ============================================
+linea_final() {
+  local prefijo="$1" resultado="$2" color="$3" ancho puntos=""
+
+  ancho="$(tput cols 2>/dev/null || echo 80)"
+  [ "$ancho" -gt 80 ] && ancho=80
+  local n=$((ancho - ${#prefijo} - ${#resultado} - 3))
+  [ "$n" -lt 3 ] && n=3
+  printf -v puntos '%*s' "$n" ''
+  puntos="${puntos// /.}"
+  printf '%s %s %s%s%s\n' "$prefijo" "$puntos" "$color" "$resultado" "$RESET"
+}
+
+# ============================================
+# Función   : correr_paso
+# Propósito : Corre un paso de fondo, con su salida al registro, mientras
+#             muestra el tiempo y una barra de «=» que va y viene (la de
+#             gbpublisher, SC-107). La barra no mide cuánto falta: solo
+#             muestra que la computadora sigue trabajando
+# Parámetros: $1 — número de paso; $2 — título; $3… — una función de la
+#             lista de PASOS (con sus argumentos) o un comando
+# Retorna   : el código del paso
+# ============================================
+correr_paso() {
+  local numero="$1" titulo="$2" prefijo inicio ancho zona recorrido k=0 p barra codigo
+  shift 2
+
+  prefijo="[${numero}/${TOTAL_PASOS}] ${titulo}"
+  registrar "===== ${prefijo}"
+  inicio=$SECONDS
+
+  # --- 1. EL PASO, DE FONDO, EN UNA SESIÓN PROPIA Y SIN TERMINAL ---
+  # UN PASO DE FONDO QUE TOCA LA TERMINAL QUEDA DETENIDO PARA SIEMPRE
+  # (SIGTTOU, GV-236). CON setsid NO TIENE TERMINAL, Y ES LÍDER DE SU GRUPO:
+  # detener LO MATA ENTERO. setsid NO CORRE FUNCIONES: UNA FUNCIÓN DE PASO SE
+  # CORRE VOLVIENDO A LLAMAR A ESTE MISMO ARCHIVO CON --paso
+  if declare -F "$1" >/dev/null; then
+    setsid /bin/bash "$SCRIPT" --paso "$@" < /dev/null >> "$LOG" 2>&1 &
+  else
+    setsid "$@" < /dev/null >> "$LOG" 2>&1 &
+  fi
+  PID_PASO=$!
+
+  # --- 2. LA ANIMACIÓN ---
+  if [ "$HAY_TERMINAL" -eq 1 ]; then
+    ancho="$(tput cols 2>/dev/null || echo 80)"
+    while kill -0 "$PID_PASO" 2>/dev/null; do
+      local t; t="$(tiempo $((SECONDS - inicio)))"
+      zona=$((ancho - ${#prefijo} - ${#t} - 5))
+      if [ "$zona" -ge 10 ]; then
+        recorrido=$((zona - 4))
+        p=$((k % (2 * recorrido)))
+        [ "$p" -gt "$recorrido" ] && p=$((2 * recorrido - p))
+        printf -v barra '%*s====%*s' "$p" '' $((recorrido - p)) ''
+      else
+        barra=""
+      fi
+      printf '\r%s  %s  %s' "$prefijo" "$t" "$barra"
+      k=$((k + 1))
+      sleep 0.2
+    done
+    printf '\r\e[K'
+  fi
+
+  # --- 3. EL RESULTADO ---
+  wait "$PID_PASO"
+  codigo=$?
+  PID_PASO=""
+  registrar "===== fin ${prefijo}: código ${codigo}, $(tiempo $((SECONDS - inicio)))"
+  if [ "$codigo" -eq 0 ]; then
+    linea_final "$prefijo" "ok" "$VERDE"
+  else
+    linea_final "$prefijo" "falló" "$ROJO"
+  fi
+  return "$codigo"
+}
+
+# ============================================
+# Función   : detener
+# Propósito : Ctrl+C o la ventana cerrada: detiene también el trabajo de
+#             fondo. La próxima corrida retoma; si el corte fue durante apt,
+#             la fase de root repara primero (dpkg --configure -a)
+# ============================================
+detener() {
+  # TERM AL GRUPO DEL PASO, Y CONT: UN PROCESO DETENIDO NO RECIBE TERM HASTA
+  # QUE SIGUE
+  if [ -n "$PID_PASO" ]; then
+    kill -TERM -- "-${PID_PASO}" 2>/dev/null || kill -TERM "$PID_PASO" 2>/dev/null
+    kill -CONT -- "-${PID_PASO}" 2>/dev/null || true
+  fi
+  printf '\n'
+  registrar "INTERRUMPIDO"
+  echo "  ${AMBAR}Se detuvo el instalador.${RESET} Para retomar, vuelva a ejecutar: bash instalador.sh"
+  exit 1
+}
+
+# ============================================
+# Función   : comparar
+# Propósito : Compara dos versiones con las reglas de dpkg
+# Parámetros: $1 $2 — versiones; $3 — operador de dpkg (lt, le, gt, ge, eq)
+# Retorna   : 0 si se cumple
+# ============================================
+comparar() {
+  dpkg --compare-versions "$1" "$3" "$2"
+}
+
+# ============================================
+# Función   : huella
+# Propósito : sha256 de un archivo, o vacío si no existe
+# Parámetros: $1 — ruta
+# Retorna   : la huella por la salida estándar
+# ============================================
+huella() {
+  [ -f "$1" ] && sha256sum "$1" | cut -d' ' -f1
+  return 0
+}
+
+# ============================================
+# Función   : perfiles_esperados
+# Propósito : Los archivos que tiene que tener la carpeta de perfiles: los
+#             campos perfil y base de cada destino de destinos.conf (el mismo
+#             lugar del que los toma gbArte, m_Destinos.PerfilesFaltantes)
+# Parámetros: $1 — ruta de destinos.conf
+# Retorna   : un nombre por línea, sin repetir, por la salida estándar
+# ============================================
+perfiles_esperados() {
+  grep -v '^[[:space:]]*#' "$1" | grep -v '^[[:space:]]*$' \
+    | awk -F'|' '{ if ($4 != "") print $4; if ($5 != "") print $5 }' | sort -u
+}
+
+# ============================================================================
+#                              FASE 2: root
+# ============================================================================
+
+# ============================================
+# Función   : root_fallar
+# Propósito : Termina la fase de root con un mensaje. El código le dice a la
+#             fase de usuario qué paso falló
+# Parámetros: $1 — código; $2 — mensaje
+# ============================================
+root_fallar() {
+  error "$2"
+  exit "$1"
+}
+
+# ============================================
+# Función   : root_paso_repositorio
+# Propósito : Paso 2. Repara un apt interrumpido, deja un solo repositorio de
+#             Gambas (el estable de openSUSE) y actualiza las listas. Si ya
+#             lo había dejado el instalador de gbpublisher, queda igual
+# Retorna   : 0 bien
+# ============================================
+root_paso_repositorio() {
+  local f tmp
+
+  # --- 1. UNA CORRIDA ANTERIOR CORTADA DURANTE apt ---
+  if [ -n "$(dpkg --audit 2>/dev/null)" ]; then
+    echo "dpkg quedó interrumpido: se repara."
+    dpkg --configure -a || return 1
+  fi
+
+  # --- 2. OTROS REPOSITORIOS DE GAMBAS: NO PUEDEN CONVIVIR ---
+  # SE RENOMBRAN, NO SE BORRAN: QUIEN LOS PUSO PUEDE VOLVER ATRÁS
+  for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    [ -f "$f" ] || continue
+    [ "$f" = "$GAMBAS_LISTA" ] && continue
+    if grep -qi 'gambas' "$f"; then
+      mv "$f" "${f}.gbarte-deshabilitado" || return 1
+      echo "Repositorio de Gambas deshabilitado: $f"
+    fi
+  done
+  if grep -qi '^[^#]*gambas' /etc/apt/sources.list 2>/dev/null; then
+    echo "AVISO: /etc/apt/sources.list tiene una línea de Gambas; no se toca."
+  fi
+
+  # --- 3. EL REPOSITORIO ESTABLE Y SU CLAVE ---
+  echo "$GAMBAS_LINEA" > "$GAMBAS_LISTA" || return 1
+  chmod 644 "$GAMBAS_LISTA"
+  tmp="$(mktemp)"
+  if ! curl -fsSL --retry 2 --connect-timeout 20 "$GAMBAS_CLAVE_URL" | gpg --dearmor > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  install -m 644 "$tmp" "$GAMBAS_CLAVE" || { rm -f "$tmp"; return 1; }
+  rm -f "$tmp"
+  echo "Clave del repositorio de Gambas:"
+  gpg --show-keys --with-fingerprint "$GAMBAS_CLAVE" 2>/dev/null || true
+
+  # --- 4. LISTAS ---
+  apt-get update
+}
+
+# ============================================
+# Función   : root_paso_paquete
+# Propósito : Paso 3. Instala el .deb con sus dependencias (Gambas, Qt6,
+#             ImageMagick, Ghostscript, Pillow, unzip, IBM Plex)
+# Parámetros: $1 — carpeta de root con el .deb; $2 — caso
+# Retorna   : 0 bien
+# ============================================
+root_paso_paquete() {
+  local dir="$1" caso="$2" opciones=()
+
+  opciones=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+  # LA MISMA VERSIÓN: «VERIFICAR Y REPARAR» REINSTALA EL PAQUETE
+  [ "$caso" = "reparar" ] && opciones+=(--reinstall)
+
+  echo "Espacio antes de apt:"; df -h / || true
+  DEBIAN_FRONTEND=noninteractive apt-get install "${opciones[@]}" "${dir}/${DEB_NOMBRE}" || return 1
+  apt-get clean
+  echo "Espacio después de apt:"; df -h / || true
+}
+
+# ============================================
+# Función   : root_paso_perfiles
+# Propósito : Paso 4. Arma la carpeta de perfiles con preparar_perfiles.sh,
+#             el del .deb recién instalado (AR-01, AR-06, AR-07). Se arma
+#             siempre, también al actualizar o reparar: es corto, y una
+#             versión nueva puede traer un destino nuevo en destinos.conf
+# Parámetros: $1 — carpeta de root con el paquete de la ECI
+# Retorna   : 0 si la carpeta quedó completa
+# ============================================
+root_paso_perfiles() {
+  local dir="$1"
+
+  [ -f /usr/share/gbarte/engine/preparar_perfiles.sh ] || { echo "Falta preparar_perfiles.sh: el .deb no quedó instalado."; return 1; }
+  bash /usr/share/gbarte/engine/preparar_perfiles.sh "${dir}/${ECI_NOMBRE}" "$DIR_PERFILES" || return 1
+  chmod 755 "$DIR_PERFILES"
+  chmod 644 "$DIR_PERFILES"/*
+}
+
+# ============================================
+# Función   : fase_root
+# Propósito : La parte que corre como root, con pkexec. Copia lo bajado a
+#             una carpeta de root y vuelve a verificar las huellas (entre la
+#             descarga y la ventana de contraseña la carpeta del usuario
+#             pudo cambiar) y corre los pasos 2 a 4
+# Parámetros: $1 — carpeta de trabajo; $2 — registro; $3 — caso
+# Retorna   : 0 bien; 2-4 falló ese paso; 1 otro error
+# ============================================
+fase_root() {
+  local trabajo="$1" caso="$3"
+
+  # --- 1. QUIÉN PIDIÓ EL PERMISO ---
+  [ "$(id -u)" -eq 0 ] || { echo "La fase de administrador tiene que correr como root."; exit 1; }
+  # pkexec DEJA PKEXEC_UID (GV-235)
+  [ -n "${PKEXEC_UID:-}" ] || { echo "Falta PKEXEC_UID: esta fase se lanza con pkexec desde el instalador."; exit 1; }
+
+  # EL REGISTRO ES DEL USUARIO: SE ESCRIBE SOLO SI ES UN ARCHIVO SUYO Y NO
+  # UN ENLACE
+  if [ -f "$2" ] && [ ! -L "$2" ] && [ "$(stat -c %u "$2")" = "$PKEXEC_UID" ]; then
+    LOG="$2"
+  else
+    LOG="/var/log/gbarte-instalador.log"
+  fi
+  registrar "fase de root: usuario $(id -nu "$PKEXEC_UID"), caso ${caso}"
+  trap detener INT TERM HUP
+
+  # --- 2. LO BAJADO, COPIADO A UNA CARPETA DE root Y VERIFICADO DE NUEVO ---
+  # GLOBAL Y NO local: LA TRAMPA DE SALIDA CORRE CUANDO LA FUNCIÓN YA TERMINÓ
+  RAIZ="$(mktemp -d /tmp/gbarte-instalador-root.XXXXXX)" || exit 1
+  chmod 755 "$RAIZ"
+  trap 'rm -rf -- "$RAIZ"' EXIT
+  cp "${trabajo}/${DEB_NOMBRE}" "${trabajo}/${ECI_NOMBRE}" "$RAIZ/" || root_fallar 1 "No se pudieron copiar las descargas."
+  chmod 644 "${RAIZ}/${DEB_NOMBRE}" "${RAIZ}/${ECI_NOMBRE}"
+  [ "$(huella "${RAIZ}/${DEB_NOMBRE}")" = "$DEB_SHA" ] || root_fallar 1 "El paquete de gbArte cambió después de bajarse. No se instaló nada."
+  [ "$(huella "${RAIZ}/${ECI_NOMBRE}")" = "$ECI_SHA" ] || root_fallar 1 "El paquete de perfiles de la ECI cambió después de bajarse. No se instaló nada."
+
+  # --- 3. LOS PASOS ---
+  correr_paso 2 "Repositorio de Gambas" root_paso_repositorio || exit 2
+  correr_paso 3 "Instalación de gbArte" root_paso_paquete "$RAIZ" "$caso" || exit 3
+  correr_paso 4 "Perfiles de color" root_paso_perfiles "$RAIZ" || exit 4
+  exit 0
+}
+
+# ============================================
+# Función   : fase_root_desinstalar
+# Propósito : Quita el paquete y la carpeta de perfiles, que dpkg no conoce.
+#             El repositorio de Gambas queda: lo puede usar gbpublisher
+# Parámetros: $1 — registro
+# Retorna   : 0 bien; 1 algo falló
+# ============================================
+fase_root_desinstalar() {
+  [ "$(id -u)" -eq 0 ] || { echo "La fase de administrador tiene que correr como root."; exit 1; }
+  [ -n "${PKEXEC_UID:-}" ] || { echo "Falta PKEXEC_UID: esta fase se lanza con pkexec desde el instalador."; exit 1; }
+  if [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u "$1")" = "$PKEXEC_UID" ]; then
+    LOG="$1"
+  else
+    LOG="/var/log/gbarte-instalador.log"
+  fi
+  registrar "desinstalación: usuario $(id -nu "$PKEXEC_UID")"
+
+  # --- 1. EL PAQUETE (SI ESTÁ) ---
+  if dpkg-query -W -f='${Status}' "$PAQUETE" 2>/dev/null | grep -q 'install ok installed'; then
+    DEBIAN_FRONTEND=noninteractive apt-get remove -y "$PAQUETE" >> "$LOG" 2>&1 || { error "apt no pudo quitar gbArte."; exit 1; }
+    ok "Paquete gbArte quitado"
+  else
+    info "El paquete gbArte no estaba instalado."
+  fi
+
+  # --- 2. LOS PERFILES Y LA CARPETA, SI QUEDÓ VACÍA ---
+  rm -rf -- "$DIR_PERFILES"
+  rmdir /usr/share/gbarte 2>/dev/null || true
+  ok "Perfiles de color quitados (${DIR_PERFILES})"
+  exit 0
+}
+
+if [ "${1:-}" = "--fase-root" ]; then
+  shift
+  [ "$#" -eq 3 ] || { echo "Uso interno: --fase-root <trabajo> <registro> <caso>"; exit 1; }
+  fase_root "$@"
+fi
+if [ "${1:-}" = "--fase-root-desinstalar" ]; then
+  shift
+  [ "$#" -eq 1 ] || { echo "Uso interno: --fase-root-desinstalar <registro>"; exit 1; }
+  fase_root_desinstalar "$@"
+fi
+
+# ============================================================================
+#                         FASES 1 Y 3: usuario
+# ============================================================================
+
+# ============================================
+# Función   : fallar
+# Propósito : Cierre ante un error: qué falló, las últimas líneas del
+#             registro y dónde reportarlo
+# Parámetros: $1 — qué falló (una línea); $2 — el paso; $3 — «definitivo»
+#             si volver a ejecutar no lo arregla
+# ============================================
+fallar() {
+  echo
+  error "$1"
+  if [ -n "$LOG" ] && [ -f "$LOG" ]; then
+    echo
+    echo "  ${TENUE}Últimas líneas del registro:${RESET}"
+    tail -n 8 "$LOG" | sed "s/^/    ${TENUE}/;s/\$/${RESET}/"
+  fi
+  echo
+  echo "  ${NEGRITA}Qué hacer:${RESET}"
+  if [ "${3:-}" != "definitivo" ]; then
+    echo "  1. Vuelva a ejecutar el instalador: bash instalador.sh"
+    echo "     Retoma desde donde quedó y muchas veces resuelve el problema."
+    echo "  2. Si el problema sigue, repórtelo acá y adjunte el registro:"
+  else
+    echo "  Si necesita ayuda, repórtelo acá y adjunte el registro:"
+  fi
+  echo
+  echo "     ${AZUL}${URL_ISSUES}${RESET}"
+  echo "     (versión ${VERSION} r${REVISION}; paso: $2)"
+  echo
+  [ -n "$LOG" ] && echo "     Registro: ${LOG}"
+  registrar "FALLÓ: $1 (paso: $2)"
+  echo
+  read -r -p "  Pulse Enter para cerrar. " _ || true
+  exit 1
+}
+
+# ============================================
+# Función   : bajar
+# Propósito : Deja en la carpeta de trabajo un archivo con su huella: lo
+#             toma de junto al instalador, lo reusa si ya estaba bajado, o
+#             lo baja
+# Parámetros: $1 — nombre; $2 — huella esperada; $3 — carpeta de trabajo;
+#             $4 — dirección de descarga
+# Retorna   : 0 si quedó con la huella esperada; 2 si se bajó pero la
+#             huella no coincide (el archivo publicado cambió)
+# ============================================
+bajar() {
+  local nombre="$1" esperada="$2" trabajo="$3" url="$4" destino
+
+  destino="${trabajo}/${nombre}"
+  if [ "$(huella "$destino")" = "$esperada" ]; then
+    echo "${nombre}: ya estaba bajado y verificado."
+    return 0
+  fi
+  if [ "$(huella "${DIR_SCRIPT}/${nombre}")" = "$esperada" ]; then
+    cp "${DIR_SCRIPT}/${nombre}" "$destino" || return 1
+    echo "${nombre}: tomado de ${DIR_SCRIPT}."
+    return 0
+  fi
+  curl -fL --retry 2 --connect-timeout 20 --max-time 1800 -o "${destino}.parcial" "$url" || return 1
+  if [ "$(huella "${destino}.parcial")" != "$esperada" ]; then
+    echo "${nombre}: la huella no coincide con la esperada ($(huella "${destino}.parcial"))."
+    rm -f "${destino}.parcial"
+    return 2
+  fi
+  mv -f "${destino}.parcial" "$destino"
+  echo "${nombre}: bajado y verificado."
+}
+
+# ============================================
+# Función   : paso_descarga
+# Propósito : Paso 1. El .deb de gbArte y el paquete de perfiles de la ECI,
+#             cada uno con su huella
+# Parámetros: $1 — carpeta de trabajo
+# Retorna   : 0 bien; 1 falló el .deb; 2 la huella del paquete de la ECI no
+#             coincide (la ECI lo cambió); 3 no se pudo bajar el de la ECI
+# ============================================
+paso_descarga() {
+  local trabajo="$1" codigo
+
+  bajar "$DEB_NOMBRE" "$DEB_SHA" "$trabajo" "${URL_RELEASE}/${DEB_NOMBRE}" || return 1
+  bajar "$ECI_NOMBRE" "$ECI_SHA" "$trabajo" "$ECI_URL"
+  codigo=$?
+  [ "$codigo" -eq 0 ] && return 0
+  [ "$codigo" -eq 2 ] && return 2
+  return 3
+}
+
+# ============================================
+# Función   : paso_control_final
+# Propósito : Paso 5. La versión instalada, el programa en el PATH y la
+#             carpeta de perfiles completa, como la controla gbArte al
+#             arrancar (usuario común)
+# Retorna   : 0 todo en orden
+# ============================================
+paso_control_final() {
+  local instalada f faltan=()
+
+  instalada="$(dpkg-query -W -f='${Version}' "$PAQUETE" 2>/dev/null)"
+  echo "Versión instalada: ${instalada}"
+  [ "${instalada%%-*}" = "$VERSION" ] || return 1
+  command -v gbarte >/dev/null 2>&1 || { echo "gbarte no está en el PATH."; return 1; }
+  echo "Programa: $(command -v gbarte)"
+
+  while IFS= read -r f; do
+    [ -s "${DIR_PERFILES}/${f}" ] || faltan+=("$f")
+  done < <(perfiles_esperados /usr/share/gbarte/destinos.conf)
+  if [ "${#faltan[@]}" -gt 0 ]; then
+    echo "Faltan perfiles: ${faltan[*]}"
+    return 1
+  fi
+  echo "Perfiles de color: completos en ${DIR_PERFILES}."
+}
+
+# --- 2 BIS. UN PASO, CORRIDO POR correr_paso ---
+# SOLO LAS FUNCIONES DE PASO: --paso NO ES UNA PUERTA PARA CORRER CUALQUIER
+# FUNCIÓN DEL ARCHIVO
+PASOS=(paso_descarga paso_control_final
+       root_paso_repositorio root_paso_paquete root_paso_perfiles)
+if [ "${1:-}" = "--paso" ]; then
+  shift
+  for p in "${PASOS[@]}"; do
+    if [ "${1:-}" = "$p" ]; then
+      "$@"
+      exit $?
+    fi
+  done
+  echo "Paso desconocido: ${1:-}"
+  exit 1
+fi
+
+# --- 3. FASE 1: COMO USUARIO COMÚN ---
+
+# NI root NI sudo: LOS ARCHIVOS DE LA CARPETA PERSONAL TIENEN QUE SER DEL
+# USUARIO, Y LA CONTRASEÑA LA PIDE pkexec EN SU VENTANA (SC-107)
+if [ "$(id -u)" -eq 0 ]; then
+  echo "No ejecute el instalador con sudo ni como administrador."
+  echo "Escriba, en una terminal:  bash instalador.sh"
+  exit 1
+fi
+
+# UN INSTALADOR SIN COMPLETAR (LA PLANTILLA) NO SE EJECUTA
+if [[ "$VERSION" == @* ]]; then
+  echo "Este archivo es la plantilla del instalador: se completa con .hidden/distribucion/publicar.sh."
+  exit 1
+fi
+
+MODO="instalar"
+case "${1:-}" in
+  "")            ;;
+  --desinstalar) MODO="desinstalar" ;;
+  *)             echo "Opción desconocida: $1"; echo "Uso: bash instalador.sh [--desinstalar]"; exit 1 ;;
+esac
+
+TRABAJO="${HOME}/gbarte-instalacion"
+LOG="${HOME}/gbarte-instalacion-$(date '+%Y%m%d-%H%M').log"
+: > "$LOG" || { echo "No se pudo crear el registro ${LOG}."; exit 1; }
+chmod 600 "$LOG"
+registrar "instalador gbArte ${VERSION} r${REVISION} (generado ${GENERADO}), modo ${MODO}"
+registrar "$(uname -a)"
+trap detener INT TERM HUP
+
+# gbArte ABIERTO: SE FRENA, NO SE CIERRA SOLO (PUEDE HABER TRABAJO SIN
+# GUARDAR). /usr/bin/gbarte ES UN ENLACE A /usr/bin/gbArte, UN SCRIPT DE gbr3
+gbarte_abierto() {
+  pgrep -f '/usr/bin/gb[Aa]rte' >/dev/null 2>&1 || pgrep -x gbArte >/dev/null 2>&1
+}
+
+# --- 3.0 DESINSTALAR: OTRO CAMINO, MÁS CORTO ---
+if [ "$MODO" = "desinstalar" ]; then
+  clear 2>/dev/null || true
+  echo
+  echo "${NEGRITA}  Desinstalar gbArte${RESET}"
+  echo "  ─────────────────────────────────────────────"
+  echo
+  echo "  Se quitan el programa y los perfiles de color de ${DIR_PERFILES}."
+  echo "  Quedan el repositorio de Gambas (lo puede usar gbpublisher) y su"
+  echo "  carpeta ~/.gbarte, con la carpeta de trabajo. Sus imágenes no se tocan."
+  echo
+  gbarte_abierto && fallar "gbArte está abierto. Ciérrelo y vuelva a ejecutar el instalador." "desinstalar: aplicación abierta"
+  command -v pkexec >/dev/null 2>&1 || fallar "Falta pkexec, que pide la contraseña en una ventana." "desinstalar: pkexec"
+  if ! preguntar "¿Desinstala gbArte?"; then
+    echo
+    echo "  No se hizo ningún cambio."
+    registrar "CANCELADO: desinstalar"
+    exit 1
+  fi
+  echo
+  echo "  ${AMBAR}➜ Se abre una ventana que pide su contraseña. Escríbala y acepte.${RESET}"
+  echo
+  pkexec /bin/bash "$SCRIPT" --fase-root-desinstalar "$LOG"
+  CODIGO=$?
+  case "$CODIGO" in
+    0)   ;;
+    126) fallar "Se cerró la ventana de la contraseña. No se hizo ningún cambio." "desinstalar: ventana cerrada" ;;
+    127) fallar "No se obtuvo permiso de administrador." "desinstalar: permiso" ;;
+    *)   fallar "La desinstalación terminó con el código ${CODIGO}." "desinstalar" ;;
+  esac
+  registrar "DESINSTALADO"
+  echo
+  echo "  ${VERDE}${NEGRITA}gbArte quedó desinstalado.${RESET}"
+  echo "  Si no va a volver a usarlo, puede borrar la carpeta ~/.gbarte."
+  echo
+  read -r -p "  Pulse Enter para cerrar. " _ || true
+  exit 0
+fi
+
+# --- 3.1 LA BIENVENIDA ---
+clear 2>/dev/null || true
+echo
+echo "${NEGRITA}  Instalador de gbArte ${VERSION}${RESET}"
+echo "  ─────────────────────────────────────────────"
+echo
+echo "  Este instalador prepara esta computadora para usar gbArte: la"
+echo "  aplicación y los perfiles de color de imprenta."
+echo
+echo "  ${AMBAR}${NEGRITA}ANTES DE EMPEZAR, CIERRE GBARTE SI ESTÁ ABIERTO.${RESET}"
+echo
+echo "  Antes de seguir, lea el documento que explica qué hace este instalador:"
+echo
+echo "  ${AZUL}${URL_LEER}${RESET}"
+echo
+if ! preguntar "¿Lo leyó?"; then
+  echo
+  echo "  Léalo y vuelva a ejecutar el instalador: bash instalador.sh"
+  echo
+  registrar "CANCELADO: no leyó LEER-INSTALADOR.md"
+  exit 1
+fi
+
+# --- 3.2 LOS CONTROLES, SIN TOCAR NADA ---
+echo
+echo "${NEGRITA}  Controles${RESET}"
+
+# EL SISTEMA: LINUX MINT 22 (BASE UBUNTU 24.04, noble)
+(
+  . /etc/os-release 2>/dev/null
+  [ "${ID:-}" = "linuxmint" ] && [ "${UBUNTU_CODENAME:-}" = "noble" ]
+)
+if [ $? -eq 0 ]; then
+  ok "Sistema: $( (. /etc/os-release && echo "$PRETTY_NAME") )"
+elif [ "${GBA_ENSAYO_SISTEMA:-0}" = "1" ]; then
+  aviso "Sistema: $( (. /etc/os-release && echo "$PRETTY_NAME") ) (ensayo: no es Linux Mint 22)"
+else
+  fallar "Este instalador funciona solo en Linux Mint 22 con Cinnamon." "controles: sistema" definitivo
+fi
+
+if [ "$(uname -m)" != "x86_64" ]; then
+  fallar "Este instalador funciona solo en computadoras de 64 bits (x86_64)." "controles: arquitectura" definitivo
+fi
+
+# LA SESIÓN: NO FRENA, gbArte ARRANCA FORZANDO X11 (StartupEnvironment)
+if [ "${XDG_SESSION_TYPE:-x11}" = "x11" ]; then
+  ok "Sesión gráfica: X11"
+else
+  aviso "La sesión es ${XDG_SESSION_TYPE}: gbArte funciona en la sesión X11 de Cinnamon."
+fi
+
+gbarte_abierto && fallar "gbArte está abierto. Ciérrelo y vuelva a ejecutar el instalador." "controles: aplicación abierta"
+ok "gbArte está cerrado"
+
+command -v pkexec >/dev/null 2>&1 || fallar "Falta pkexec, que pide la contraseña en una ventana." "controles: pkexec"
+for comando in curl sha256sum dpkg-query df; do
+  command -v "$comando" >/dev/null 2>&1 || fallar "Falta el programa «${comando}»." "controles: programas"
+done
+
+# LA CONEXIÓN: CUALQUIER RESPUESTA HTTP VALE; LO QUE SE MIDE ES QUE EL SITIO
+# SE ALCANCE
+sin_respuesta=()
+for sitio in "${SITIOS[@]}"; do
+  if ! curl -sS -o /dev/null --max-time 20 "$sitio" >> "$LOG" 2>&1; then
+    sin_respuesta+=("${sitio#https://}")
+  fi
+done
+if [ "${#sin_respuesta[@]}" -gt 0 ]; then
+  fallar "No responden: ${sin_respuesta[*]}. Verifique la conexión; en una red institucional, pase al área de sistemas la lista de sitios de LEER-INSTALADOR.md." "controles: conexión"
+fi
+ok "Conexión: responden los ${#SITIOS[@]} sitios de descarga"
+
+# --- 3.3 EL DIAGNÓSTICO ---
+INSTALADA=""
+if dpkg-query -W -f='${Status}' "$PAQUETE" 2>/dev/null | grep -q 'install ok installed'; then
+  INSTALADA="$(dpkg-query -W -f='${Version}' "$PAQUETE")"
+  INSTALADA="${INSTALADA%%-*}"
+fi
+if [ -z "$INSTALADA" ]; then
+  CASO="nueva"
+elif comparar "$INSTALADA" "$VERSION" lt; then
+  CASO="actualizacion"
+elif comparar "$INSTALADA" "$VERSION" eq; then
+  CASO="reparar"
+else
+  fallar "Esta computadora tiene gbArte ${INSTALADA}, más nuevo que este instalador (${VERSION}). El instalador nunca vuelve atrás una instalación: use el de la versión más reciente." "diagnóstico: versión más nueva" definitivo
+fi
+registrar "caso: ${CASO}; instalada: ${INSTALADA:-ninguna}"
+
+# EL ESPACIO, SEGÚN LO QUE HAYA QUE INSTALAR
+if [ "$CASO" = "nueva" ]; then minimo="$MINIMO_GB_NUEVA"; else minimo="$MINIMO_GB_ACTUALIZACION"; fi
+libre="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
+registrar "espacio libre: / ${libre} GB"
+if [ "${libre:-0}" -lt "$minimo" ]; then
+  fallar "Hay ${libre} GB libres en el disco del sistema y hacen falta unos ${minimo}. Libere espacio y vuelva a ejecutar el instalador." "controles: espacio"
+fi
+ok "Espacio en disco: ${libre} GB libres"
+
+# --- 3.4 EL RESUMEN: LO QUE VA A PASAR EN ESTA COMPUTADORA ---
+echo
+echo "${NEGRITA}  Qué va a hacer el instalador${RESET}"
+echo
+case "$CASO" in
+  nueva)
+    echo "  gbArte no está instalado: se instala la versión ${VERSION}."
+    ;;
+  actualizacion)
+    echo "  Esta computadora tiene gbArte ${INSTALADA}: se actualiza a ${VERSION}."
+    ;;
+  reparar)
+    echo "  Esta computadora ya tiene gbArte ${VERSION}: se ${NEGRITA}verifica y repara${RESET}."
+    ;;
+esac
+echo
+echo "  - Baja gbArte y el paquete de perfiles de color de la ECI (eci.org),"
+echo "    y verifica la huella de los dos."
+echo "  - Agrega el repositorio de Gambas, si no está, e instala gbArte con lo"
+echo "    que necesita del sistema."
+echo "  - Arma los perfiles de color en ${DIR_PERFILES}."
+echo
+echo "  Se pide su contraseña una sola vez, en una ventana. ${NEGRITA}No cierre esta"
+echo "  ventana ni apague la computadora hasta que termine.${RESET}"
+echo
+if ! preguntar "¿Continúa?"; then
+  echo
+  echo "  No se hizo ningún cambio."
+  registrar "CANCELADO en el resumen"
+  exit 1
+fi
+
+# --- 3.5 PASO 1: LAS DESCARGAS, COMO USUARIO ---
+echo
+mkdir -p "$TRABAJO" || fallar "No se pudo crear ${TRABAJO}." "descarga"
+correr_paso 1 "Descarga" paso_descarga "$TRABAJO"
+CODIGO=$?
+case "$CODIGO" in
+  0) ;;
+  1) fallar "No se pudo bajar gbArte." "1. Descarga de gbArte" ;;
+  2) fallar "El paquete de perfiles que publica la ECI ya no es el que gbArte espera: puede haber cambiado en eci.org. No se instaló nada. Repórtelo para que se revise." "1. Paquete de la ECI cambiado" definitivo ;;
+  *) fallar "No se pudo bajar el paquete de perfiles de la ECI (eci.org)." "1. Descarga de perfiles" ;;
+esac
+
+# --- 3.6 LA FASE DE root: UNA SOLA VENTANA ---
+echo
+echo "  ${AMBAR}➜ Se abre una ventana que pide su contraseña. Escríbala y acepte.${RESET}"
+echo
+registrar "fase de root: pkexec"
+pkexec /bin/bash "$SCRIPT" --fase-root "$TRABAJO" "$LOG" "$CASO"
+CODIGO=$?
+case "$CODIGO" in
+  0)   ;;
+  126) fallar "Se cerró la ventana de la contraseña. Para seguir, vuelva a ejecutar el instalador." "ventana de contraseña cerrada" ;;
+  127) fallar "No se obtuvo permiso de administrador. La contraseña tiene que ser la de un usuario administrador de esta computadora." "permiso de administrador" ;;
+  2)   fallar "No se pudo configurar el repositorio de Gambas." "2. Repositorio de Gambas" ;;
+  3)   fallar "No se pudo instalar gbArte." "3. Instalación de gbArte" ;;
+  4)   fallar "No se pudieron armar los perfiles de color." "4. Perfiles de color" ;;
+  *)   fallar "La parte de administrador terminó con el código ${CODIGO}." "fase de administrador" ;;
+esac
+
+# --- 3.7 PASO 5, COMO USUARIO ---
+correr_paso 5 "Control final" paso_control_final \
+  || fallar "El control final encontró un problema." "5. Control final"
+
+# --- 3.8 EL CIERRE ---
+registrar "TERMINADO"
+echo
+case "$CASO" in
+  nueva)         echo "  ${VERDE}${NEGRITA}gbArte ${VERSION} quedó instalado.${RESET}" ;;
+  actualizacion) echo "  ${VERDE}${NEGRITA}gbArte quedó actualizado a ${VERSION}.${RESET}" ;;
+  reparar)       echo "  ${VERDE}${NEGRITA}gbArte ${VERSION} quedó verificado y en orden.${RESET}" ;;
+esac
+echo
+echo "  Ábralo desde el menú de aplicaciones (Gráficos): gbArte."
+echo "  Registro de esta instalación: ${LOG}"
+echo "  Las descargas quedaron en ${TRABAJO}: puede borrar esa carpeta."
+echo
+read -r -p "  Pulse Enter para cerrar. " _ || true
+exit 0

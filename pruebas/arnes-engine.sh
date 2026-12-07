@@ -7,7 +7,10 @@
 # Uso       : GBARTE_PERFILES=/ruta/a/perfiles ./arnes-engine.sh
 #             LA CARPETA DE PERFILES LA ARMA preparar_perfiles.sh (LA MISMA QUE
 #             EL INSTALADOR EN /usr/share/gbarte/perfiles). VER LEEME.md
-# Salida    : pruebas/salida/ (FUERA DEL REPOSITORIO); UNA LÍNEA POR PRUEBA
+# Salida    : ${TMPDIR:-/tmp}/gbarte-arnes, O GBARTE_ARNES_SALIDA. FUERA DEL
+#             PROYECTO: gba3 METE EN EL EJECUTABLE TODA CARPETA VISIBLE DEL
+#             PROYECTO, Y UNA SALIDA ADENTRO INFLABA EL .deb (06/12/2026).
+#             UNA LÍNEA POR PRUEBA
 # Retorna   : 0 si pasan todas; 1 si alguna falla
 # ============================================================================
 set -u
@@ -19,7 +22,7 @@ ENGINE="$DIR/../.hidden/engine"
 # MISMO SE PRUEBA
 unset GBARTE_DESTINOS
 export GBARTE_PERFILES="${GBARTE_PERFILES:-/usr/share/gbarte/perfiles}"
-S="$DIR/salida"
+S="${GBARTE_ARNES_SALIDA:-${TMPDIR:-/tmp}/gbarte-arnes}"
 mkdir -p "$S"
 PASAN=0; FALLAN=0
 VERDE=$'\e[32m'; ROJO=$'\e[31m'; NORMAL=$'\e[0m'
@@ -257,8 +260,9 @@ u=$(id_de "$S/x-sin-ppp.jpg" '%U')
 [[ "$u" == Undefined ]]; prueba "sin ppp en el original y con tono: la salida queda sin declarar" $? "unidad «$u»"
 
 # --- 7. preparar_perfiles.sh LEE LOS GRISES DE destinos.conf ---
-# SOLO SI ESTÁ EL PAQUETE DE LA ECI (NO VIAJA EN EL REPOSITORIO)
-ZIP="${GBARTE_ECI_ZIP:-$DIR/../perfiles/eci_offset_2009.zip}"
+# SOLO SI ESTÁ EL PAQUETE DE LA ECI (NO VIAJA EN EL REPOSITORIO NI EN EL
+# PROYECTO: VIVE EN ~/.gbarte, FUERA DE LO QUE EMPAQUETA gba3)
+ZIP="${GBARTE_ECI_ZIP:-$HOME/.gbarte/eci_offset_2009.zip}"
 if [[ -f "$ZIP" ]]; then
     rm -rf "$S/perfiles-nuevos"
     bash "$ENGINE/preparar_perfiles.sh" "$ZIP" "$S/perfiles-nuevos" > "$S/preparar.log" 2>&1

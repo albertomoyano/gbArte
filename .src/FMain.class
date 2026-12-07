@@ -21,6 +21,10 @@
 '             RECTÁNGULO DE ORIGEN).
 '             CON UN DESTINO GRIS, EL VISOR MUESTRA LA COPIA DESATURADA (SOLO
 '             PANTALLA); LA CONVERSIÓN REAL ES LA DEL PERFIL (AR-01).
+'             UNA CARPETA COMO ARGUMENTO (gbarte <carpeta>) ES DONDE EMPIEZA EL
+'             DIÁLOGO ABRIR, QUE SE ABRE SOLO AL ARRANCAR: ASÍ LO LLAMA EL BOTÓN
+'             DE gbpublisher, CON EL /media DEL PROYECTO (Alberto, 06/12/2026).
+'             SIN ARGUMENTO, gbArte ARRANCA VACÍO, COMO SIEMPRE.
 '             CONTRATO CON m_Lanzadora: TerminalViewConsola, lblMensajes,
 '             MostrarConsola(), BloquearAcciones(). CON m_Operaciones:
 '             RefrescarTodo(), MostrarImagen(). CON m_PanelInfo: gvInfo.
@@ -65,6 +69,15 @@ Private $iAltoVisto As Integer
 Private Const PASO_ZOOM As Float = 1.25
 Private Const ZOOM_MAXIMO As Float = 32.0
 
+' LA CARPETA RECIBIDA COMO ARGUMENTO: DONDE EMPIEZA EL DIÁLOGO ABRIR MIENTRAS
+' NO HAYA UN ORIGINAL ABIERTO. Y SI HAY QUE ABRIR EL DIÁLOGO AL MOSTRARSE LA
+' VENTANA (UNA SOLA VEZ: Form_Show SE REPITE AL RESTAURARLA)
+Private $sCarpetaInicial As String
+Private $bAbrirAlMostrar As Boolean = False
+' EL DIÁLOGO ABRIR YA SE USÓ UNA VEZ (LA PRIMERA, SIN OTRA REFERENCIA, EMPIEZA
+' EN LA CARPETA PERSONAL)
+Private $bDialogoUsado As Boolean = False
+
 ' EL ARRASTRE PARA DESPLAZARSE: SI HAY UNO Y DÓNDE ESTABA EL PUNTERO
 Private $bArrastrando As Boolean
 Private $iArrastreX As Integer
@@ -73,13 +86,22 @@ Private $iArrastreY As Integer
 ' ============================================
 ' Función   : Form_Show
 ' Propósito : Sin los botones del marco (SC-20). La salida es el menú
-'             «Cerrar la aplicación» (Ctrl+Q), que pasa por Salir
+'             «Cerrar la aplicación» (Ctrl+Q), que pasa por Salir. Si llegó
+'             una carpeta como argumento, abre el diálogo Abrir en ella
 ' Parámetros: (ninguno)
 ' Retorna   : (Sub, sin retorno)
 ' ============================================
 Public Sub Form_Show()
 
+  ' --- 1. EL MARCO ---
   m_Ventana.FijarBotones(Me)
+
+  ' --- 2. LLAMADO CON UNA CARPETA: EL DIÁLOGO, UNA SOLA VEZ. Wait DEJA QUE LA
+  '        VENTANA TERMINE DE DIBUJARSE ANTES DEL DIÁLOGO MODAL ---
+  If Not $bAbrirAlMostrar Then Return
+  $bAbrirAlMostrar = False
+  Wait
+  menuAbrir_Click()
 
 End
 
@@ -112,6 +134,15 @@ Public Sub Form_Open()
   OcultarConsola()
 
   RefrescarTodo()
+
+  ' --- 5. UNA CARPETA COMO ARGUMENTO (EL BOTÓN DE gbpublisher): Form_Show
+  '        ABRE EL DIÁLOGO EN ELLA. SI NO EXISTE, SE IGNORA ---
+  If Application.Args.Count > 1 Then
+    If IsDir(Application.Args[1]) Then
+      $sCarpetaInicial = Application.Args[1]
+      $bAbrirAlMostrar = True
+    Endif
+  Endif
 
 End
 
@@ -219,7 +250,21 @@ Public Sub menuAbrir_Click()
   ' --- 3. ELEGIR (Dialog.OpenFile DEVUELVE True AL CANCELAR) ---
   Dialog.Title = "Abrir"
   Dialog.Filter = ["*.jpg;*.jpeg;*.png;*.pdf;*.JPG;*.JPEG;*.PNG;*.PDF", "Imágenes y PDF", "*", "Todos los archivos"]
-  If m_Documento.Original() <> "" Then Dialog.Path = File.Dir(m_Documento.Original()) & "/"
+  ' EMPIEZA DONDE ESTÁ EL ORIGINAL ABIERTO; SIN ORIGINAL, EN LA CARPETA RECIBIDA;
+  ' SIN NINGUNA DE LAS DOS, EN LA CARPETA PERSONAL. SIN ESTE ÚLTIMO CASO EL
+  ' DIÁLOGO ARRANCABA EN LA CARPETA DE TRABAJO DEL PROCESO, QUE LANZADO DESDE
+  ' gbpublisher ES /usr/bin (MEDIDO EN MINT, 07/12/2026)
+  If m_Documento.Original() <> "" Then
+    Dialog.Path = File.Dir(m_Documento.Original()) & "/"
+  Else If $sCarpetaInicial <> "" Then
+    ' LA BARRA FINAL HACE QUE EL DIÁLOGO LA TOME COMO CARPETA, NO COMO ARCHIVO
+    Dialog.Path = $sCarpetaInicial
+    If Right(Dialog.Path) <> "/" Then Dialog.Path &= "/"
+  Else If Not $bDialogoUsado Then
+    ' LA PRIMERA VEZ; DESPUÉS, EL DIÁLOGO RECUERDA DÓNDE QUEDÓ
+    Dialog.Path = User.Home & "/"
+  Endif
+  $bDialogoUsado = True
   If Dialog.OpenFile() Then Return
   sRuta = Dialog.Path
 
