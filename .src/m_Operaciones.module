@@ -11,10 +11,15 @@
 '             MEDIDO (Gambas 3.19, gb.image, CONTENEDOR, 06/12/2026; mt7 LO
 '             CONFIRMA EN 3.22): RotateLeft, RotateRight, Balance Y Normalize
 '             MODIFICAN LA IMAGEN EN SU LUGAR (LOS GIROS DEVUELVEN EL MISMO
-'             OBJETO); Copy Y Stretch DEVUELVEN OTRA. RotateLeft GIRA EN SENTIDO
+'             OBJETO); Copy Y Stretch DEVUELVEN OTRA. Y (mt8): Sharpen Y
+'             Despeckle DEVUELVEN OTRA Y NO TOCAN LA ORIGINAL: LLAMADOS SIN
+'             ASIGNAR NO HACEN NADA («ENFOCAR Y MOTAS NO SE VEN», Alberto,
+'             06/12/2026). RotateLeft GIRA EN SENTIDO
 '             ANTIHORARIO: ES -rotate -90 DE ImageMagick; RotateRight, -rotate 90.
 '             SE ASIGNA SIEMPRE EL RESULTADO (hNueva = hNueva.RotateLeft()):
 '             VALE IGUAL SI EL GIRO DEVUELVE EL MISMO OBJETO O UNO NUEVO.
+'             EL ENFOQUE TIENE DIÁLOGO CON INTENSIDAD Y VISTA PREVIA, COMO EL
+'             BALANCE (FAjustesEnfocar).
 '             DE GEOMETRÍA: rotar, recortar, tamano (SE REPRODUCEN SOBRE EL
 '             ORIGINAL). DE TONO: balance, normalizar, enfocar, motas (LA SALIDA
 '             PASA A SALIR DE LA COPIA DE TRABAJO). SIN «GRISES» (AR-01).
@@ -25,6 +30,10 @@
 ' CADA MOVIMIENTO DEL SLIDER RE-APLICA DESDE ELLA Y NO ACUMULA REDONDEOS
 Private $hBaseBalance As Image
 Private $hPreviaBalance As Image
+
+' EL ENFOQUE, IGUAL: REFERENCIA Y VISTA PREVIA
+Private $hBaseEnfoque As Image
+Private $hPreviaEnfoque As Image
 
 ' ============================================
 ' Función   : AceptarTono
@@ -199,7 +208,7 @@ End
 
 ' ============================================
 ' Función   : AplicarEfecto
-' Propósito : Lo común de Normalizar, Enfocar y Quitar motas: aviso de tono,
+' Propósito : Lo común de Normalizar y Quitar motas: aviso de tono,
 '             copia, efecto (modifica en su lugar) y registro
 ' Parámetros: sEfecto As String — «normalizar», «enfocar» o «motas»
 '             sQue As String — el nombre para los mensajes
@@ -214,7 +223,8 @@ Private Sub AplicarEfecto(sEfecto As String, sQue As String)
   If Not m_Documento.HayDocumento() Then Return
   If Not AceptarTono(sQue) Then Return
 
-  ' --- 3. COPIA Y EFECTO (gb.image.effect MODIFICA EN SU LUGAR) ---
+  ' --- 3. COPIA Y EFECTO. Normalize MODIFICA EN SU LUGAR; Despeckle DEVUELVE
+  '        OTRA IMAGEN (mt8): SE ASIGNA EL RESULTADO ---
   Try hNueva = m_Documento.Imagen().Copy()
   If Error Then
     Message.Error(sQue & " no se pudo aplicar:" & gb.NewLine & Error.Text)
@@ -223,10 +233,8 @@ Private Sub AplicarEfecto(sEfecto As String, sQue As String)
   Select Case sEfecto
     Case "normalizar"
       Try hNueva.Normalize()
-    Case "enfocar"
-      Try hNueva.Sharpen()
     Case "motas"
-      Try hNueva.Despeckle()
+      Try hNueva = hNueva.Despeckle()
   End Select
   If Error Then
     Message.Error(sQue & " no se pudo aplicar:" & gb.NewLine & Error.Text)
@@ -246,18 +254,6 @@ End
 Public Sub Normalizar()
 
   AplicarEfecto("normalizar", "Normalizar")
-
-End
-
-' ============================================
-' Función   : Enfocar
-' Propósito : Enfoca (Sharpen)
-' Parámetros: (ninguno)
-' Retorna   : (Sub, sin retorno)
-' ============================================
-Public Sub Enfocar()
-
-  AplicarEfecto("enfocar", "Enfocar")
 
 End
 
@@ -353,6 +349,90 @@ Public Sub CancelarBalance()
 
   $hBaseBalance = Null
   $hPreviaBalance = Null
+  FMain.MostrarImagen(Null)
+
+End
+
+' ============================================
+' Función   : IniciarEnfoque
+' Propósito : Abre el enfoque: aviso de tono y la imagen del documento como
+'             referencia (nadie la modifica: Sharpen devuelve otra, mt8)
+' Parámetros: (ninguno)
+' Retorna   : Boolean — True si se puede previsualizar
+' ============================================
+Public Function IniciarEnfoque() As Boolean
+
+  ' --- 1. GUARDS ---
+  If Not m_Documento.HayDocumento() Then Return False
+  If Not AceptarTono("Enfocar") Then Return False
+
+  ' --- 2. LA REFERENCIA ---
+  $hBaseEnfoque = m_Documento.Imagen()
+  $hPreviaEnfoque = Null
+  Return True
+
+End
+
+' ============================================
+' Función   : PreviewEnfoque
+' Propósito : Enfoca la referencia con la intensidad dada y lo muestra. No
+'             toca el documento: es solo vista previa
+' Parámetros: fIntensidad As Float — el argumento de Sharpen
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub PreviewEnfoque(fIntensidad As Float)
+
+  ' --- 1. INICIALIZACIÓN ---
+  Dim hPrevia As Image
+
+  ' --- 2. GUARD: HACE FALTA LA REFERENCIA ---
+  If $hBaseEnfoque = Null Then Return
+
+  ' --- 3. SIEMPRE DESDE LA REFERENCIA. Sharpen DEVUELVE OTRA IMAGEN (mt8) ---
+  Try hPrevia = $hBaseEnfoque.Sharpen(fIntensidad)
+  If Error Then
+    Message.Error("No se pudo enfocar la imagen:" & gb.NewLine & Error.Text)
+    Return
+  Endif
+
+  $hPreviaEnfoque = hPrevia
+  FMain.MostrarImagen(hPrevia)
+
+End
+
+' ============================================
+' Función   : AplicarEnfoque
+' Propósito : Confirma la vista previa como operación del documento
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub AplicarEnfoque()
+
+  ' --- 1. SIN VISTA PREVIA NO HAY NADA QUE APLICAR ---
+  If $hPreviaEnfoque = Null Then
+    CancelarEnfoque()
+    Return
+  Endif
+
+  ' --- 2. REGISTRAR. LA INTENSIDAD NO VA AL REGISTRO: UNA LÍNEA DE TONO SOLO
+  '        DICE QUE LA SALIDA SALE DE LA COPIA DE TRABAJO ---
+  $hBaseEnfoque = Null
+  FMain.MostrarImagen(Null)
+  Aceptar("tono enfocar", $hPreviaEnfoque)
+  $hPreviaEnfoque = Null
+
+End
+
+' ============================================
+' Función   : CancelarEnfoque
+' Propósito : Descarta la vista previa y vuelve a mostrar el documento
+' Parámetros: (ninguno)
+' Retorna   : (Sub, sin retorno)
+' ============================================
+Public Sub CancelarEnfoque()
+
+  $hBaseEnfoque = Null
+  $hPreviaEnfoque = Null
   FMain.MostrarImagen(Null)
 
 End

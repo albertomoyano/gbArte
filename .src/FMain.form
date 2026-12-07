@@ -84,13 +84,13 @@
     { btnEnfocar Button
       MoveScaled(24,0,4,4)
       NoTabFocus = True
-      ToolTip = ("Enfocar")
+      ToolTip = ("Enfocar (sharpen)")
       Picture = Picture["iconos/enfocar.png"]
     }
     { btnMotas Button
       MoveScaled(28,0,4,4)
       NoTabFocus = True
-      ToolTip = ("Quitar motas y ruido")
+      ToolTip = ("Quitar motas y ruido (despeckle)")
       Picture = Picture["iconos/motas.png"]
     }
     { btnFITinWindows Button

@@ -452,13 +452,14 @@ End
 
 ' ============================================
 ' Función   : btnEnfocar_Click
-' Propósito : Enfoca
+' Propósito : Abre el diálogo de enfoque. El aviso de tono va antes de abrirlo
 ' Parámetros: (ninguno)
 ' Retorna   : (Sub, sin retorno)
 ' ============================================
 Public Sub btnEnfocar_Click()
 
-  m_Operaciones.Enfocar()
+  If Not m_Operaciones.IniciarEnfoque() Then Return
+  FAjustesEnfocar.ShowModal()
 
 End
 
